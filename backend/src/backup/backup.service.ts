@@ -16,7 +16,8 @@ export interface BackupActor {
 }
 
 const REDACTED_MARKER = '***REDACTED_IN_UNENCRYPTED_BACKUP***';
-const TOTAL_DOMAIN_TABLES = 37;
+const TOTAL_DOMAIN_TABLES = 47;
+const ARCHIVE_CHUNK_SIZE = 2_500_000; // 2.5 MB — safely under Vercel 4.5 MB serverless response limit
 
 @Injectable()
 export class BackupService implements OnModuleInit {
@@ -62,6 +63,18 @@ export class BackupService implements OnModuleInit {
       `CREATE INDEX IF NOT EXISTS "BackupLog_backupDate_idx" ON "BackupLog"("backupDate");`,
       `CREATE INDEX IF NOT EXISTS "BackupLog_status_idx" ON "BackupLog"("status");`,
       `CREATE INDEX IF NOT EXISTS "BackupLog_createdAt_idx" ON "BackupLog"("createdAt");`,
+      `CREATE TABLE IF NOT EXISTS "BackupArchiveChunk" (
+        "id" TEXT NOT NULL,
+        "archiveKey" TEXT NOT NULL,
+        "chunkIndex" INTEGER NOT NULL,
+        "totalChunks" INTEGER NOT NULL,
+        "data" BYTEA NOT NULL,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "BackupArchiveChunk_pkey" PRIMARY KEY ("id")
+      );`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "BackupArchiveChunk_archiveKey_chunkIndex_key" ON "BackupArchiveChunk"("archiveKey", "chunkIndex");`,
+      `CREATE INDEX IF NOT EXISTS "BackupArchiveChunk_archiveKey_idx" ON "BackupArchiveChunk"("archiveKey");`,
+      `CREATE INDEX IF NOT EXISTS "BackupArchiveChunk_createdAt_idx" ON "BackupArchiveChunk"("createdAt");`,
     ];
 
     try {
@@ -95,9 +108,12 @@ export class BackupService implements OnModuleInit {
   }
 
   getBackupDir(): string {
+    const tmpFallback = path.join(os.tmpdir(), 'fleetcmd-backups', 'daily');
     let dir: string;
     if (process.env.BACKUP_DIR && process.env.BACKUP_DIR.trim()) {
       dir = path.resolve(process.env.BACKUP_DIR.trim());
+    } else if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      dir = tmpFallback;
     } else if (fs.existsSync(path.resolve(process.cwd(), 'backend', 'package.json'))) {
       dir = path.resolve(process.cwd(), 'backups', 'daily');
     } else if (fs.existsSync(path.resolve(process.cwd(), 'package.json'))) {
@@ -105,8 +121,14 @@ export class BackupService implements OnModuleInit {
     } else {
       dir = path.resolve(__dirname, '..', '..', '..', 'backups', 'daily');
     }
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    } catch (err: any) {
+      this.logger.warn(`Backup dir "${dir}" not writable (${err?.code || err?.message}), falling back to ${tmpFallback}`);
+      fs.mkdirSync(tmpFallback, { recursive: true });
+      return tmpFallback;
+    }
   }
 
   private getUploadsRootDir(): string | null {
@@ -266,6 +288,14 @@ export class BackupService implements OnModuleInit {
             });
         const auditLogs = await tx.auditLog.findMany({ orderBy: { createdAt: 'desc' } });
         const aiMemories = await tx.aiMemory.findMany();
+        const combustibilGestiuni = await tx.combustibilGestiune.findMany();
+        const combustibilCompanii = await tx.combustibilCompanie.findMany();
+        const combustibilCategoriiVehicule = await tx.combustibilCategorieVehicul.findMany();
+        const combustibilVehicule = await tx.combustibilVehicul.findMany();
+        const combustibilOperatiuniStoc = await tx.combustibilOperatiuneStoc.findMany();
+        const combustibilTranzactii = await tx.combustibilTranzactie.findMany();
+        const combustibilSetari = await tx.combustibilSetare.findMany();
+        const combustibilHistoryLogs = await tx.combustibilHistoryLog.findMany();
 
         const documenteFisiere = rawFisiere.map((f) => ({
           ...f,
@@ -322,6 +352,14 @@ export class BackupService implements OnModuleInit {
           utilizatori,
           auditLogs,
           aiMemories,
+          combustibilGestiuni,
+          combustibilCompanii,
+          combustibilCategoriiVehicule,
+          combustibilVehicule,
+          combustibilOperatiuniStoc,
+          combustibilTranzactii,
+          combustibilSetari,
+          combustibilHistoryLogs,
         };
       },
       {
@@ -439,29 +477,25 @@ export class BackupService implements OnModuleInit {
         }
       }
 
-      // 3. Build ZIP bundle
+      // 3. Build ZIP bundle (compact JSON keeps size & serverless build time minimal)
       const zip = new AdmZip();
       const jsonFileName = isEncrypted ? 'database_full.json' : 'database_redacted.json';
       const jsonPayload = Buffer.from(
-        JSON.stringify(
-          {
-            metadata: {
-              app: 'FleetCMD Enterprise CMMS',
-              version: '2.1.0',
-              backupDate,
-              triggerType,
-              engine,
-              encrypted: isEncrypted,
-              credentialsRedacted: !isEncrypted,
-              timestamp: new Date().toISOString(),
-              tableCount,
-              recordCount,
-            },
-            data,
+        JSON.stringify({
+          metadata: {
+            app: 'FleetCMD Enterprise CMMS',
+            version: '2.2.0',
+            backupDate,
+            triggerType,
+            engine,
+            encrypted: isEncrypted,
+            credentialsRedacted: !isEncrypted,
+            timestamp: new Date().toISOString(),
+            tableCount,
+            recordCount,
           },
-          null,
-          2,
-        ),
+          data,
+        }),
         'utf8',
       );
       zip.addFile(jsonFileName, jsonPayload);
@@ -501,8 +535,15 @@ export class BackupService implements OnModuleInit {
       const finalBuffer = isEncrypted && passphrase ? encryptBufferAes256Gcm(rawZipBuffer, passphrase) : rawZipBuffer;
       const sha256 = computeSha256(finalBuffer);
 
-      fs.writeFileSync(tmpZipPath, finalBuffer);
-      fs.renameSync(tmpZipPath, finalPath);
+      try {
+        fs.writeFileSync(tmpZipPath, finalBuffer);
+        fs.renameSync(tmpZipPath, finalPath);
+      } catch (diskErr: any) {
+        this.logger.warn(`Could not write backup file to disk (${diskErr?.message}); persisting chunks in PostgreSQL.`);
+      }
+
+      // Persist chunked binary copy in PostgreSQL so serverless/multi-container downloads never hit 4.5 MB limit or cold /tmp
+      await this.persistArchiveChunks(`daily:${backupDate}`, finalBuffer);
 
       // Remove stale alternate extension from the same day if encryption setting changed
       const altPath = path.resolve(backupDir, `fleetcmd_backup_${backupDate}.${isEncrypted ? 'zip' : 'fleetbak'}`);
@@ -615,8 +656,9 @@ export class BackupService implements OnModuleInit {
     const todayDate = this.getTodayDateRo();
     let todayLog = await this.prisma.backupLog.findUnique({ where: { backupDate: todayDate } });
 
-    // Catch-up if server was offline at 02:00 AM and no backup exists yet for today
-    if (!todayLog && !this.activeBackupPromise) {
+    // Catch-up if persistent server was offline at 02:00 AM (skip fire-and-forget on Vercel serverless where containers freeze after response)
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    if (!isServerless && !todayLog && !this.activeBackupPromise) {
       void this.runDailyBackup('AUTO_CATCHUP').catch((err) => {
         this.logger.warn(`Catch-up daily backup failed: ${err?.message || err}`);
       });
@@ -647,13 +689,20 @@ export class BackupService implements OnModuleInit {
       },
     });
 
-    const isRunning = Boolean(this.activeBackupPromise) || todayLog?.status === 'RUNNING';
+    const isStaleRunning =
+      todayLog?.status === 'RUNNING' &&
+      !this.activeBackupPromise &&
+      Date.now() - new Date(todayLog.updatedAt).getTime() > 3 * 60 * 1000;
+    const isRunning = Boolean(this.activeBackupPromise) || (todayLog?.status === 'RUNNING' && !isStaleRunning);
+    const todayFileAvailable = todayLog
+      ? await this.isArchiveAvailable(todayDate, todayLog.filename)
+      : false;
     const needsLocalDownload =
       isRunning ||
       !todayLog ||
       todayLog.status === 'FAILED' ||
       !todayLog.downloadedToLocalAt ||
-      !this.doesArchiveExistSafely(todayLog.filename);
+      !todayFileAvailable;
 
     return {
       todayDate,
@@ -664,7 +713,7 @@ export class BackupService implements OnModuleInit {
         ? {
             ...todayLog,
             filePath: undefined, // never leak server internal paths to frontend
-            fileAvailable: this.doesArchiveExistSafely(todayLog.filename),
+            fileAvailable: todayFileAvailable,
           }
         : null,
       recentBackups,
@@ -673,44 +722,156 @@ export class BackupService implements OnModuleInit {
 
   private doesArchiveExistSafely(filename?: string | null): boolean {
     if (!filename) return false;
-    const backupDir = this.getBackupDir();
-    const clean = path.basename(filename);
-    const resolved = path.resolve(backupDir, clean);
-    if (!resolved.startsWith(backupDir + path.sep) && resolved !== backupDir) {
+    try {
+      const backupDir = this.getBackupDir();
+      const clean = path.basename(filename);
+      const resolved = path.resolve(backupDir, clean);
+      if (!resolved.startsWith(backupDir + path.sep) && resolved !== backupDir) {
+        return false;
+      }
+      return fs.existsSync(resolved);
+    } catch {
       return false;
     }
-    return fs.existsSync(resolved);
   }
 
-  async prepareDailyDownload(requestedDate?: string, actorUser?: BackupActor) {
+  private async hasDbArchiveChunks(archiveKey: string): Promise<boolean> {
+    try {
+      const count = await this.prisma.backupArchiveChunk.count({ where: { archiveKey } });
+      return count > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private async isArchiveAvailable(backupDate: string, filename?: string | null): Promise<boolean> {
+    if (this.doesArchiveExistSafely(filename)) return true;
+    return this.hasDbArchiveChunks(`daily:${backupDate}`);
+  }
+
+  private async persistArchiveChunks(archiveKey: string, buffer: Buffer): Promise<number> {
+    const totalChunks = Math.max(1, Math.ceil(buffer.length / ARCHIVE_CHUNK_SIZE));
+    await this.prisma.backupArchiveChunk.deleteMany({ where: { archiveKey } });
+
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const start = idx * ARCHIVE_CHUNK_SIZE;
+      const end = Math.min(buffer.length, start + ARCHIVE_CHUNK_SIZE);
+      const slice = buffer.subarray(start, end);
+      await this.prisma.backupArchiveChunk.create({
+        data: {
+          archiveKey,
+          chunkIndex: idx,
+          totalChunks,
+          data: slice,
+        },
+      });
+    }
+
+    // Keep DB storage lean: prune binary chunks older than 3 days (and temporary json exports older than 2 hours)
+    try {
+      const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await this.prisma.backupArchiveChunk.deleteMany({
+        where: {
+          OR: [
+            { createdAt: { lt: threeDaysAgo } },
+            { archiveKey: { startsWith: 'json:' }, createdAt: { lt: twoHoursAgo } },
+          ],
+        },
+      });
+    } catch (e) {
+      this.logger.warn('Could not prune old backup chunks', e);
+    }
+
+    return totalChunks;
+  }
+
+  private async readFullArchiveBuffer(backupDate: string, filename?: string | null): Promise<Buffer | null> {
+    if (filename && this.doesArchiveExistSafely(filename)) {
+      const backupDir = this.getBackupDir();
+      const resolved = path.resolve(backupDir, path.basename(filename));
+      return fs.readFileSync(resolved);
+    }
+    const chunks = await this.prisma.backupArchiveChunk.findMany({
+      where: { archiveKey: `daily:${backupDate}` },
+      orderBy: { chunkIndex: 'asc' },
+    });
+    if (chunks.length === 0) return null;
+    return Buffer.concat(chunks.map((c) => Buffer.from(c.data)));
+  }
+
+  async prepareDailyManifest(requestedDate?: string, actorUser?: BackupActor) {
     await this.ensureBackupLogTable();
 
     const todayDate = this.getTodayDateRo();
     const targetDate = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : todayDate;
 
     let logEntry = await this.prisma.backupLog.findUnique({ where: { backupDate: targetDate } });
+    let available = logEntry ? await this.isArchiveAvailable(targetDate, logEntry.filename) : false;
 
-    if (
-      targetDate === todayDate &&
-      (!logEntry || logEntry.status !== 'SUCCESS' || !this.doesArchiveExistSafely(logEntry.filename))
-    ) {
+    if (targetDate === todayDate && (!logEntry || logEntry.status !== 'SUCCESS' || !available)) {
       logEntry = await this.runDailyBackup('MANUAL', actorUser);
+      available = true;
     }
 
-    if (!logEntry || !logEntry.filename || !this.doesArchiveExistSafely(logEntry.filename)) {
+    if (!logEntry || !logEntry.filename || !available) {
       throw new NotFoundException(`Nu există fișier de backup disponibil pe server pentru data ${targetDate}.`);
     }
 
-    const backupDir = this.getBackupDir();
-    const cleanName = path.basename(logEntry.filename);
-    const resolvedPath = path.resolve(backupDir, cleanName);
+    const archiveKey = `daily:${targetDate}`;
+    let chunkCount = await this.prisma.backupArchiveChunk.count({ where: { archiveKey } });
 
-    if (!resolvedPath.startsWith(backupDir + path.sep)) {
-      throw new NotFoundException('Cale backup invalidă.');
+    // Backfill PG chunks if archive existed only on local disk
+    if (chunkCount === 0 && this.doesArchiveExistSafely(logEntry.filename)) {
+      const diskBuf = await this.readFullArchiveBuffer(targetDate, logEntry.filename);
+      if (diskBuf) {
+        chunkCount = await this.persistArchiveChunks(archiveKey, diskBuf);
+      }
     }
 
-    const fileBuffer = fs.readFileSync(resolvedPath);
-    const sha256 = computeSha256(fileBuffer);
+    if (chunkCount === 0) {
+      throw new NotFoundException(`Arhiva pentru data ${targetDate} nu mai este disponibilă pentru descărcare.`);
+    }
+
+    return {
+      backupDate: targetDate,
+      archiveKey,
+      filename: path.basename(logEntry.filename),
+      sizeBytes: logEntry.sizeBytes,
+      sha256: logEntry.sha256,
+      encrypted: logEntry.encrypted,
+      contentType: logEntry.encrypted ? 'application/octet-stream' : 'application/zip',
+      chunkCount,
+      chunkSize: ARCHIVE_CHUNK_SIZE,
+    };
+  }
+
+  async getArchiveChunk(archiveKey: string, chunkIndex: number) {
+    await this.ensureBackupLogTable();
+    const idx = Number(chunkIndex);
+    if (!Number.isInteger(idx) || idx < 0) {
+      throw new NotFoundException('Index chunk backup invalid.');
+    }
+    const row = await this.prisma.backupArchiveChunk.findUnique({
+      where: { archiveKey_chunkIndex: { archiveKey, chunkIndex: idx } },
+    });
+    if (!row) {
+      throw new NotFoundException(`Segmentul #${idx} al arhivei nu a fost găsit.`);
+    }
+    return {
+      buffer: Buffer.from(row.data),
+      chunkIndex: row.chunkIndex,
+      totalChunks: row.totalChunks,
+    };
+  }
+
+  async markDailyDownloaded(requestedDate?: string, actorUser?: BackupActor) {
+    await this.ensureBackupLogTable();
+    const todayDate = this.getTodayDateRo();
+    const targetDate = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : todayDate;
+
+    const logEntry = await this.prisma.backupLog.findUnique({ where: { backupDate: targetDate } });
+    if (!logEntry) return { ok: false };
 
     await this.prisma.backupLog.update({
       where: { backupDate: targetDate },
@@ -724,9 +885,60 @@ export class BackupService implements OnModuleInit {
 
     await this.recordAudit(
       'DOWNLOAD_DAILY_BACKUP',
-      `Descărcare backup zilnic (${cleanName}, SHA-256: ${sha256.slice(0, 12)}...) pe calculatorul local`,
+      `Descărcare backup zilnic (${logEntry.filename || targetDate}, SHA-256: ${(logEntry.sha256 || '').slice(0, 12)}...) pe calculatorul local`,
       actorUser,
     );
+
+    return { ok: true };
+  }
+
+  async prepareJsonExportManifest(actorUser?: BackupActor) {
+    const backup = await this.generateFullBackup(actorUser);
+    const jsonBuffer = Buffer.from(JSON.stringify(backup), 'utf8');
+    const sha256 = computeSha256(jsonBuffer);
+    const nowStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `fleetcmd_backup_${nowStr}.json`;
+    const archiveKey = `json:${Date.now()}`;
+    const chunkCount = await this.persistArchiveChunks(archiveKey, jsonBuffer);
+
+    return {
+      archiveKey,
+      filename,
+      sizeBytes: jsonBuffer.length,
+      sha256,
+      chunkCount,
+      chunkSize: ARCHIVE_CHUNK_SIZE,
+      tableCount: backup.metadata.tableCount,
+      recordCount: backup.metadata.recordCount,
+    };
+  }
+
+  async prepareDailyDownload(requestedDate?: string, actorUser?: BackupActor) {
+    await this.ensureBackupLogTable();
+
+    const todayDate = this.getTodayDateRo();
+    const targetDate = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : todayDate;
+
+    let logEntry = await this.prisma.backupLog.findUnique({ where: { backupDate: targetDate } });
+    let available = logEntry ? await this.isArchiveAvailable(targetDate, logEntry.filename) : false;
+
+    if (targetDate === todayDate && (!logEntry || logEntry.status !== 'SUCCESS' || !available)) {
+      logEntry = await this.runDailyBackup('MANUAL', actorUser);
+      available = true;
+    }
+
+    if (!logEntry || !logEntry.filename || !available) {
+      throw new NotFoundException(`Nu există fișier de backup disponibil pe server pentru data ${targetDate}.`);
+    }
+
+    const cleanName = path.basename(logEntry.filename);
+    const fileBuffer = await this.readFullArchiveBuffer(targetDate, logEntry.filename);
+    if (!fileBuffer) {
+      throw new NotFoundException(`Fișierul de backup pentru data ${targetDate} nu mai este disponibil.`);
+    }
+    const sha256 = computeSha256(fileBuffer);
+
+    await this.markDailyDownloaded(targetDate, actorUser);
 
     return {
       filename: cleanName,

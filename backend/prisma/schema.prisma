@@ -831,6 +831,19 @@ model BackupLog {
   @@index([createdAt])
 }
 
+model BackupArchiveChunk {
+  id          String   @id @default(uuid())
+  archiveKey  String
+  chunkIndex  Int
+  totalChunks Int
+  data        Bytes
+  createdAt   DateTime @default(now())
+
+  @@unique([archiveKey, chunkIndex])
+  @@index([archiveKey])
+  @@index([createdAt])
+}
+
 // ==========================================
 // JURNAL COMENZI & NOTE ATELIER (ȘEF ATELIER)
 // ==========================================

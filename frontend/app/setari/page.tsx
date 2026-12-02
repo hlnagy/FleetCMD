@@ -21,6 +21,7 @@ import { getCategoryColor } from '@/lib/categoryColors';
 import {
   clearSavedBackupDirectory,
   downloadDailyBackupArchive,
+  downloadJsonBackupChunked,
   formatBackupBytes,
   getSavedBackupDirectoryHandle,
   isDirectoryPickerSupported,
@@ -1339,21 +1340,10 @@ function SetariContent() {
     setBackupDownloading(true);
     setBackupSuccessMessage(null);
     try {
-      const res = await authFetch(`${API_BASE_URL}/backup/download`);
-      if (!res.ok) {
-        throw new Error('Serverul a returnat o eroare la generarea copiei de siguranță.');
-      }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const nowStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      a.href = url;
-      a.download = `fleetcmd_backup_${nowStr}.json`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-      setBackupSuccessMessage('Exportul JSON complet (37 tabele, date sensibile mascate) a fost descărcat cu succes!');
+      const res = await downloadJsonBackupChunked(authFetch, API_BASE_URL);
+      setBackupSuccessMessage(
+        `Exportul JSON complet (${res.tableCount} tabele, ${res.recordCount} înregistrări, date sensibile mascate) a fost descărcat cu succes!`,
+      );
       setTimeout(() => setBackupSuccessMessage(null), 8000);
     } catch (e: any) {
       alert(`Eroare la descărcarea copiei de siguranță: ${e.message}`);
@@ -4369,7 +4359,7 @@ function SetariContent() {
                   Descarcă Arhiva Zilnică Completă pe Calculator
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Include toate cele {backupStats?.totalTables ?? 37} tabele (inclusiv fișierele atașate și jurnalul de audit complet), plus dump PostgreSQL și fișierele din <code className="font-mono">uploads/</code> când criptarea AES-256-GCM este activă.
+                  Include toate cele {backupStats?.totalTables ?? 47} tabele (inclusiv Combustibil, fișierele atașate și jurnalul de audit complet), plus dump PostgreSQL și fișierele din <code className="font-mono">uploads/</code> când criptarea AES-256-GCM este activă.
                 </p>
 
                 {isDirectoryPickerSupported() && (

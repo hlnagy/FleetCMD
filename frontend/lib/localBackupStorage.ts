@@ -114,24 +114,57 @@ export async function downloadDailyBackupArchive(
   date?: string,
 ): Promise<DailyBackupDownloadResult> {
   const query = date ? `?date=${encodeURIComponent(date)}` : '';
-  const res = await authFetch(`${apiBaseUrl}/backup/daily-download${query}`);
-  if (!res.ok) {
-    let msg = 'Serverul a returnat o eroare la descărcarea backup-ului zilnic.';
+
+  // 1. Fetch manifest (auto-generates today's archive if needed; <= 1 KB JSON)
+  const manifestRes = await authFetch(`${apiBaseUrl}/backup/daily-manifest${query}`);
+  if (!manifestRes.ok) {
+    let msg = 'Serverul a returnat o eroare la pregătirea backup-ului zilnic.';
     try {
-      const errJson = await res.json();
-      if (errJson?.message) msg = errJson.message;
+      const errJson = await manifestRes.json();
+      if (errJson?.message) msg = Array.isArray(errJson.message) ? errJson.message.join(', ') : errJson.message;
     } catch {
       // ignore non-JSON body
     }
     throw new Error(msg);
   }
 
-  const filename = parseFilenameFromResponse(res, date);
-  const sha256 = res.headers.get('X-Backup-Sha256');
-  const encrypted = res.headers.get('X-Backup-Encrypted') === 'true';
-  const blob = await res.blob();
+  const manifest: {
+    backupDate: string;
+    archiveKey: string;
+    filename: string;
+    sizeBytes: number;
+    sha256: string | null;
+    encrypted: boolean;
+    contentType: string;
+    chunkCount: number;
+  } = await manifestRes.json();
 
-  // Attempt direct save into pre-selected local folder (Chrome/Edge File System Access API)
+  // 2. Download verified <=2.5 MB chunks (safe across Vercel serverless 4.5 MB limit & cold containers)
+  const parts: ArrayBuffer[] = [];
+  for (let i = 0; i < manifest.chunkCount; i++) {
+    const chunkUrl = `${apiBaseUrl}/backup/daily-chunk?key=${encodeURIComponent(manifest.archiveKey)}&index=${i}`;
+    const chunkRes = await authFetch(chunkUrl);
+    if (!chunkRes.ok) {
+      throw new Error(`Eroare la descărcarea segmentului ${i + 1}/${manifest.chunkCount} al arhivei.`);
+    }
+    parts.push(await chunkRes.arrayBuffer());
+  }
+
+  const blob = new Blob(parts, { type: manifest.contentType || 'application/zip' });
+  if (manifest.sizeBytes > 0 && blob.size !== manifest.sizeBytes) {
+    throw new Error(`Dimensiune incompletă a arhivei descărcate (${blob.size} / ${manifest.sizeBytes} octeți). Reîncercați.`);
+  }
+
+  const filename = manifest.filename || `fleetcmd_backup_${manifest.backupDate}.${manifest.encrypted ? 'fleetbak' : 'zip'}`;
+  const sha256 = manifest.sha256 || null;
+  const encrypted = Boolean(manifest.encrypted);
+
+  // 3. Mark download complete in BackupLog & AuditLog (non-blocking)
+  void authFetch(`${apiBaseUrl}/backup/daily-downloaded?date=${encodeURIComponent(manifest.backupDate)}`, {
+    method: 'POST',
+  }).catch(() => {});
+
+  // 4. Attempt direct save into pre-selected local folder (Chrome/Edge File System Access API)
   if (isDirectoryPickerSupported()) {
     const dirHandle = await getSavedBackupDirectoryHandle();
     if (dirHandle) {
@@ -174,6 +207,58 @@ export async function downloadDailyBackupArchive(
     filename,
     sha256,
     encrypted,
+    sizeBytes: blob.size,
+  };
+}
+
+export async function downloadJsonBackupChunked(
+  authFetch: (url: string, options?: RequestInit) => Promise<Response>,
+  apiBaseUrl: string,
+): Promise<{ filename: string; tableCount: number; recordCount: number; sizeBytes: number }> {
+  const manifestRes = await authFetch(`${apiBaseUrl}/backup/json-manifest`, { method: 'POST' });
+  if (!manifestRes.ok) {
+    let msg = 'Serverul a returnat o eroare la generarea exportului JSON.';
+    try {
+      const errJson = await manifestRes.json();
+      if (errJson?.message) msg = Array.isArray(errJson.message) ? errJson.message.join(', ') : errJson.message;
+    } catch {}
+    throw new Error(msg);
+  }
+
+  const manifest: {
+    archiveKey: string;
+    filename: string;
+    sizeBytes: number;
+    chunkCount: number;
+    tableCount: number;
+    recordCount: number;
+  } = await manifestRes.json();
+
+  const parts: ArrayBuffer[] = [];
+  for (let i = 0; i < manifest.chunkCount; i++) {
+    const chunkRes = await authFetch(
+      `${apiBaseUrl}/backup/daily-chunk?key=${encodeURIComponent(manifest.archiveKey)}&index=${i}`,
+    );
+    if (!chunkRes.ok) {
+      throw new Error(`Eroare la descărcarea segmentului JSON ${i + 1}/${manifest.chunkCount}.`);
+    }
+    parts.push(await chunkRes.arrayBuffer());
+  }
+
+  const blob = new Blob(parts, { type: 'application/json; charset=utf-8' });
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = manifest.filename;
+  document.body.appendChild(a);
+  a.click();
+  window.URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+
+  return {
+    filename: manifest.filename,
+    tableCount: manifest.tableCount,
+    recordCount: manifest.recordCount,
     sizeBytes: blob.size,
   };
 }

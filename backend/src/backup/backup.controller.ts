@@ -81,6 +81,39 @@ export class BackupController {
     };
   }
 
+  @Get('daily-manifest')
+  getDailyManifest(@Query('date') date: string | undefined, @Req() req: any) {
+    return this.backupService.prepareDailyManifest(date, this.extractActor(req));
+  }
+
+  @Get('daily-chunk')
+  async downloadDailyChunk(
+    @Query('key') key: string | undefined,
+    @Query('date') date: string | undefined,
+    @Query('index') index: string,
+    @Res() res: Response,
+  ) {
+    const archiveKey = key && (key.startsWith('daily:') || key.startsWith('json:'))
+      ? key
+      : `daily:${date || this.backupService.getTodayDateRo()}`;
+    const chunk = await this.backupService.getArchiveChunk(archiveKey, Number(index));
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Chunk-Index', String(chunk.chunkIndex));
+    res.setHeader('X-Total-Chunks', String(chunk.totalChunks));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(chunk.buffer);
+  }
+
+  @Post('daily-downloaded')
+  markDailyDownloaded(@Query('date') date: string | undefined, @Req() req: any) {
+    return this.backupService.markDailyDownloaded(date, this.extractActor(req));
+  }
+
+  @Post('json-manifest')
+  prepareJsonManifest(@Req() req: any) {
+    return this.backupService.prepareJsonExportManifest(this.extractActor(req));
+  }
+
   @Get('daily-download')
   async downloadDailyBackup(
     @Query('date') date: string | undefined,
