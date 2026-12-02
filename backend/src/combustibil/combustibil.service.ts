@@ -7,13 +7,14 @@ import {
   generateRaportLunarPdf,
 } from './combustibil.pdf';
 
+// Fallback-only rules for brand-new / unallocated vehicles (DB Administrare assignment ALWAYS takes precedence!)
 const COMPANY_RULES: Record<string, string[]> = {
   VINATI: [
-    'EX.KOM002', 'EXC.KOM 04', 'EX.KOM05', 'BUL.KOM', 'CV06BRY', 'CV06PCR', 'CV06PIV',
-    'B15MBR', 'CV06LBF', 'CV62ENE', 'CV06BRY B', 'CV06PCR B', 'CV06PIV B', 'EX.KOM06 B',
+    'EX.KOM002', 'EXC.KOM 04', 'BUL.KOM', 'CV06BRY', 'CV06PCR',
+    'B15MBR', 'CV06LBF', 'CV62ENE', 'CV06BRY B', 'CV06PCR B', 'EX.KOM06', 'EX.KOM06 B',
   ],
-  'PETROIL-IMPEX': ['EX.LIB003', 'V.LIB004', 'CV04ETB', 'CV05KRU', 'CV02VBR', 'CV14ZRO'],
-  'TRANSGAT-SORT': ['VOL.LIE001', 'V.KOM002', 'V.LIB003', 'EX.KOM06', 'BOBCAT'],
+  'PETROIL-IMPEX': ['EX.KOM05', 'EX.KOM05 B', 'CV06PIV', 'CV06PIV B', 'CV04ETB', 'CV05KRU', 'CV02VBR', 'CV14ZRO'],
+  'TRANSGAT-SORT': ['VOL.LIE001', 'V.KOM002', 'V.LIB003', 'V.LIB004', 'EX.LIB003', 'BOBCAT'],
 };
 
 const BASIS_LABELS: Record<string, string> = {
@@ -1357,18 +1358,18 @@ export class CombustibilService {
         }
       }
 
-      // Resolve vehicle & company
+      // Resolve vehicle & company:
+      // 1. Database assignment in Administrare (veh.companie) ALWAYS has priority!
+      // 2. Hardcoded COMPANY_RULES is ONLY a fallback when the vehicle is new or has no company assigned yet.
       let veh = vehByPlate.get(plate);
       const ruleCompName = this.findRuleCompanyName(plate);
       const ruleComp = ruleCompName ? compByName.get(ruleCompName) || null : null;
 
-      let transComp = ruleComp;
-      if (!transComp && veh?.companie) {
-        if (veh.companie.nume.toUpperCase() === 'TRANSGAT-SORT' && !veh.categorieId) {
-          transComp = null;
-        } else {
-          transComp = veh.companie;
-        }
+      let transComp: typeof companii[number] | null = null;
+      if (veh?.companie) {
+        transComp = veh.companie;
+      } else if (ruleComp) {
+        transComp = ruleComp;
       }
 
       if (!veh) {
