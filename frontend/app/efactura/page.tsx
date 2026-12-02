@@ -582,6 +582,7 @@ function EFacturaContent() {
   };
   const [showRawXml, setShowRawXml] = useState(false);
   const [trasabilitateItemId, setTrasabilitateItemId] = useState<string | null>(null);
+  const [forceNonTireOverride, setForceNonTireOverride] = useState(false);
 
   // GESTIUNE FURNIZORI EXCLUȘI AUTOMAT
   const [furnizoriExclusiList, setFurnizoriExclusiList] = useState<any[]>([]);
@@ -1281,6 +1282,11 @@ function EFacturaContent() {
     });
   };
 
+  const isModalTireActive = (art: any, categorieNume?: string, subcategorieNume?: string): boolean => {
+    if (forceNonTireOverride) return false;
+    return isAnvelopaItemHelper(art, categorieNume, subcategorieNume);
+  };
+
   const isEcoValoareItemHelper = (art: any, facturaArticole: any[] = []): boolean => {
     if (!art) return false;
     const desc = String(art.descrierePiesa || '').trim();
@@ -1678,7 +1684,13 @@ function EFacturaContent() {
   };
 
   // OPEN IMPORT MODAL FOR A SINGLE ITEM
-  const openImportItemModal = (item: any, isSerializat = false, startAsDirectMasina = false) => {
+  const openImportItemModal = (
+    item: any,
+    isSerializat = false,
+    startAsDirectMasina = false,
+    overrideNonTire = false,
+  ) => {
+    setForceNonTireOverride(overrideNonTire);
     setImportingItem(item);
     const cantProcesata = Number(item.cantitateProcesata || 0);
     const cantRamasa = Math.max(0, Number((item.cantitate - cantProcesata).toFixed(4)));
@@ -1696,12 +1708,14 @@ function EFacturaContent() {
 
     // Rezolvare inteligentă Categorie & Subcategorie din baza de date
     const resCat = resolveCategoryAndSubcategory(item.descrierePiesa, categoriiStoc);
-    const isAnvelopaText = isAnvelopaItemHelper(item, resCat.categorie);
+    const isAnvelopaText = !overrideNonTire && isAnvelopaItemHelper(item, resCat.categorie);
+    const resolvedCatName = overrideNonTire && /anvelop|cauciuc|pneu/i.test(resCat.categorie || '') ? 'Alte' : resCat.categorie;
+    const resolvedSubName = overrideNonTire && /anvelop|cauciuc|pneu/i.test(resCat.categorie || '') ? '' : resCat.subcategorie;
 
-    if (resCat.confidence !== 'LOW') {
+    if (resCat.confidence !== 'LOW' && !overrideNonTire) {
       setSugestieDetectata({
-        categorie: resCat.categorie,
-        subcategorie: resCat.subcategorie,
+        categorie: resolvedCatName,
+        subcategorie: resolvedSubName,
         confidence: resCat.confidence,
       });
     } else {
@@ -1709,10 +1723,10 @@ function EFacturaContent() {
     }
 
     // Pre-completare automată categorie & subcategorie
-    setTargetCategorie(resCat.categorie);
-    setTargetSubcategorie(resCat.subcategorie);
-    setTargetCategorieDirect(resCat.categorie);
-    setTargetSubcategorieDirect(resCat.subcategorie);
+    setTargetCategorie(resolvedCatName);
+    setTargetSubcategorie(resolvedSubName);
+    setTargetCategorieDirect(resolvedCatName);
+    setTargetSubcategorieDirect(resolvedSubName);
 
     // Auto-recunoaștere cod articol existent în depozitele flotei
     const cleanSearchCode = (code || '').trim().toLowerCase().replace(/[^a-z0-9]/gi, '');
@@ -2382,7 +2396,7 @@ function EFacturaContent() {
   const handleConfirmAlocareDirecta = async () => {
     if (!importingItem) return;
 
-    const isItemTire = isAnvelopaItemHelper(importingItem, targetCategorieDirect, targetSubcategorieDirect);
+    const isItemTire = isModalTireActive(importingItem, targetCategorieDirect, targetSubcategorieDirect);
     if (isItemTire) {
       showToast(
         'Anvelopele se recepționează exclusiv în Magazie Anvelope și se montează din meniul Anvelope & Siguranță!',
@@ -2592,7 +2606,7 @@ function EFacturaContent() {
           luniGarantie: areGarantieProducator ? Number(durataGarantieLuni) : undefined,
           kilometriGarantie: areGarantieProducator ? Number(durataGarantieKm) : undefined,
           serieUnica: areGarantieProducator ? serieUnicaCustom.trim() : undefined,
-          esteAnvelopa: isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie),
+          esteAnvelopa: isModalTireActive(importingItem, targetCategorie, targetSubcategorie),
           includeEcovalor: !isGarantieGratuita && ecovalorPerBuc > 0 ? includeEcovalor : false,
           includeFeeItemIds:
             !isGarantieGratuita && includeCostSuplimentar && extraFeeInfo.feeItems.length > 0
@@ -4376,20 +4390,22 @@ function EFacturaContent() {
                             )
                           ) : (
                             <div className="flex items-center justify-end space-x-1.5 whitespace-nowrap">
-                              {art.stare !== 'IMPORTAT' && (
-                                isAnvelopaItemHelper(art) ? (
-                                  <button
-                                    onClick={() => openImportItemModal(art, true, false)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition cursor-pointer flex items-center space-x-1"
-                                    title="Recepționează anvelopele direct în Magazie Anvelope (fără duplicare în stocul de piese atelier)"
-                                  >
-                                    <CircleDot className="w-3.5 h-3.5" />
-                                    <span>În Magazie Anvelope</span>
-                                  </button>
-                                ) : (
+                              {art.stare !== 'IMPORTAT' && (() => {
+                                const detectedAsTire = isAnvelopaItemHelper(art);
+                                return (
                                   <>
                                     <button
-                                      onClick={() => openImportItemModal(art, false, true)}
+                                      onClick={() => {
+                                        if (
+                                          detectedAsTire &&
+                                          !confirm(
+                                            'Acest articol pare a fi o anvelopă (care de obicei se recepționează prin "Cu Serii" în Magazie Anvelope).\n\nDoriți să îl alocați totuși ca piesă standard Direct pe Mașină?',
+                                          )
+                                        ) {
+                                          return;
+                                        }
+                                        openImportItemModal(art, false, true, detectedAsTire);
+                                      }}
                                       className="px-2.5 py-1.5 rounded-lg bg-sapphire-600 hover:bg-sapphire-700 text-white font-bold text-xs shadow-xs transition cursor-pointer flex items-center space-x-1"
                                       title="Alocă piesa direct pe mașină / comandă de lucru deschisă sau nouă"
                                     >
@@ -4398,7 +4414,17 @@ function EFacturaContent() {
                                     </button>
 
                                     <button
-                                      onClick={() => openImportItemModal(art, false, false)}
+                                      onClick={() => {
+                                        if (
+                                          detectedAsTire &&
+                                          !confirm(
+                                            'Acest articol pare a fi o anvelopă (care de obicei se recepționează prin "Cu Serii" în Magazie Anvelope).\n\nDoriți să îl recepționați totuși ca piesă standard În Depozit (în vrac)?',
+                                          )
+                                        ) {
+                                          return;
+                                        }
+                                        openImportItemModal(art, false, false, detectedAsTire);
+                                      }}
                                       className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition cursor-pointer flex items-center space-x-1"
                                       title="Recepționează cantitatea în depozit / magazie"
                                     >
@@ -4407,15 +4433,24 @@ function EFacturaContent() {
                                     </button>
 
                                     <button
-                                      onClick={() => openImportItemModal(art, true, false)}
-                                      className="px-2 py-1.5 rounded-lg bg-morning-100 hover:bg-morning-200 text-slate-700 border border-morning-200 font-bold text-xs transition cursor-pointer flex items-center space-x-1"
-                                      title="Importă bucată cu bucată cu introducerea seriilor unice (baterii, garanții)"
+                                      onClick={() => openImportItemModal(art, true, false, false)}
+                                      className={
+                                        detectedAsTire
+                                          ? 'px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition cursor-pointer flex items-center space-x-1'
+                                          : 'px-2 py-1.5 rounded-lg bg-morning-100 hover:bg-morning-200 text-slate-700 border border-morning-200 font-bold text-xs transition cursor-pointer flex items-center space-x-1'
+                                      }
+                                      title={
+                                        detectedAsTire
+                                          ? 'Recepționează anvelopele bucată cu bucată cu serii/DOT direct în Magazie Anvelope'
+                                          : 'Importă bucată cu bucată cu introducerea seriilor unice (anvelope, baterii, garanții)'
+                                      }
                                     >
-                                      <span>Cu Serii</span>
+                                      {detectedAsTire && <CircleDot className="w-3.5 h-3.5" />}
+                                      <span>{detectedAsTire ? 'Cu Serii (Anvelope)' : 'Cu Serii'}</span>
                                     </button>
                                   </>
-                                )
-                              )}
+                                );
+                              })()}
                               {(art.stare === 'IMPORTAT' ||
                                 (Number(art.cantitateProcesata || 0) > 0 && (art.articolStocId || art.comandaLucruId))) &&
                                 (art.articolStocId || art.comandaLucruId || isAnvelopaItemHelper(art)) && (
@@ -5117,7 +5152,7 @@ function EFacturaContent() {
                   >
                     <Database className="w-4 h-4" />
                     <span>
-                      {isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie)
+                      {isModalTireActive(importingItem, targetCategorie, targetSubcategorie)
                         ? '1. În Magazie Anvelope'
                         : '1. În Depozit Stoc (Magazie)'}
                     </span>
@@ -5126,13 +5161,20 @@ function EFacturaContent() {
                   <button
                     type="button"
                     onClick={() => {
-                      const isItemTire = isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie);
+                      const isItemTire = isModalTireActive(importingItem, targetCategorie, targetSubcategorie);
                       if (isItemTire) {
-                        alert(
-                          '🚫 Anvelopele nu pot fi montate direct pe Comandă de Lucru!\n\n' +
-                          'Anvelopele din factură se recepționează direct în Magazie Anvelope (fără a intra în stocul de piese atelier), iar montarea pe vehicul se realizează exclusiv din meniul Anvelope / Harta Axe pe poziția corespunzătoare.'
-                        );
-                        return;
+                        if (
+                          !confirm(
+                            'Acest articol este detectat ca anvelopă (care se recepționează de obicei în Magazie Anvelope).\n\nDacă NU este o anvelopă, confirmați pentru a-l trata ca piesă standard și a-l aloca Direct pe Mașină.',
+                          )
+                        ) {
+                          return;
+                        }
+                        setForceNonTireOverride(true);
+                        if (/anvelop|cauciuc|pneu/i.test(targetCategorieDirect || '')) {
+                          setTargetCategorieDirect('Alte');
+                          setTargetSubcategorieDirect('');
+                        }
                       }
                       setIsAddingNewCat(false);
                       setIsAddingNewSubcat(false);
@@ -5152,15 +5194,37 @@ function EFacturaContent() {
 
                 {tipDestinatieImport === 'DEPOZIT' ? (
                   <div className="space-y-4">
-                    {isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie) && (
-                      <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-start space-x-2.5 text-xs text-emerald-950">
-                        <CircleDot className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-                        <div className="space-y-0.5">
-                          <p className="font-extrabold">Recepție dedicată în Magazie Anvelope</p>
-                          <p className="text-[11px] text-emerald-800 leading-snug">
-                            Articolul este identificat ca anvelopă și va fi înregistrat direct în <strong>Magazie Anvelope</strong> (cu furnizor, factură și serii individuale/auto-generate), fără a dubla stocul de piese din atelier.
-                          </p>
+                    {isModalTireActive(importingItem, targetCategorie, targetSubcategorie) && (
+                      <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-start justify-between gap-3 text-xs text-emerald-950">
+                        <div className="flex items-start space-x-2.5 min-w-0">
+                          <CircleDot className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                          <div className="space-y-0.5">
+                            <p className="font-extrabold">Recepție dedicată în Magazie Anvelope</p>
+                            <p className="text-[11px] text-emerald-800 leading-snug">
+                              Articolul este identificat ca anvelopă și va fi înregistrat direct în <strong>Magazie Anvelope</strong> (cu furnizor, factură și serii individuale/auto-generate), fără a dubla stocul de piese din atelier.
+                            </p>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForceNonTireOverride(true);
+                            setIsImportSerializat(false);
+                            setIncludeEcovalor(false);
+                            setEcovalorPerBuc(0);
+                            if (/anvelop|cauciuc|pneu/i.test(targetCategorie || '')) {
+                              setTargetCategorie('Alte');
+                              setTargetSubcategorie('');
+                            }
+                            if (/anvelop|cauciuc|pneu/i.test(targetCategorieDirect || '')) {
+                              setTargetCategorieDirect('Alte');
+                              setTargetSubcategorieDirect('');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-morning-100 border border-emerald-300 text-[11px] font-extrabold text-sapphire-900 whitespace-nowrap shrink-0 cursor-pointer transition"
+                        >
+                          Nu este anvelopă (Piesă standard)
+                        </button>
                       </div>
                     )}
                     {/* TAB SELECTOR: IMPORT STANDARD VS CU SERII PER BUCATĂ */}
@@ -5299,13 +5363,16 @@ function EFacturaContent() {
                       value={targetDepozitId}
                       onChange={(e) => {
                         if (e.target.value === 'DIRECT_PE_MASINA') {
-                          const isItemTire = isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie);
+                          const isItemTire = isModalTireActive(importingItem, targetCategorie, targetSubcategorie);
                           if (isItemTire) {
-                            alert(
-                              '🚫 Anvelopele nu pot fi montate direct pe Comandă de Lucru!\n\n' +
-                              'Anvelopele din factură se recepționează direct în Magazie Anvelope, iar montarea pe vehicul se realizează exclusiv din meniul Anvelope / Harta Axe pe poziția corespunzătoare.'
-                            );
-                            return;
+                            if (
+                              !confirm(
+                                'Acest articol este detectat ca anvelopă. Dacă NU este o anvelopă, confirmați pentru a-l aloca ca piesă standard Direct pe Mașină.',
+                              )
+                            ) {
+                              return;
+                            }
+                            setForceNonTireOverride(true);
                           }
                           setTipDestinatieImport('DIRECT_MASINA');
                           if (comenziDeschiseFlota.length === 0) fetchComenziDeschise();
@@ -5316,7 +5383,7 @@ function EFacturaContent() {
                       searchPlaceholder="Caută depozit sau import direct..."
                       className="w-full bg-morning-100 border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-bold"
                     >
-                      {!isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie) && (
+                      {!isModalTireActive(importingItem, targetCategorie, targetSubcategorie) && (
                         <option value="DIRECT_PE_MASINA">
                           🚗 [Import Direct pe Mașină / Comandă de Lucru] (Fără stocare în depozit)
                         </option>
@@ -5545,7 +5612,7 @@ function EFacturaContent() {
                   </div>
 
                   <p className="text-[11px] text-sage-700 font-medium">
-                    {isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie)
+                    {isModalTireActive(importingItem, targetCategorie, targetSubcategorie)
                       ? 'Introduceți seria fizică / codul DOT pentru fiecare bucată. Anvelopele vor fi înregistrate direct în Magazie Anvelope (nu în stocul de piese atelier) și pot fi montate din Harta Axe.'
                       : 'Introduceți seria fizică / codul de bare pentru fiecare bucată serializată cu garanție.'}
                   </p>
@@ -6296,7 +6363,7 @@ function EFacturaContent() {
                     <>
                       <PackageCheck className="w-4 h-4" />
                       <span>
-                        {isAnvelopaItemHelper(importingItem, targetCategorie, targetSubcategorie)
+                        {isModalTireActive(importingItem, targetCategorie, targetSubcategorie)
                           ? 'Confirmă Recepția în Magazie Anvelope'
                           : 'Confirmă Importul în Stoc'}
                       </span>

@@ -1390,17 +1390,19 @@ export class EFacturaService implements OnModuleInit {
     const isExplicitNonTire =
       NON_TIRE_PRODUCT_REGEX.test(item.descrierePiesa || '') &&
       !hasExplicitTireDimension(item.descrierePiesa || '') &&
-      !/anvelop|cauciuc/i.test(item.descrierePiesa || '');
+      !/\b(?:anvelop|pneu)/i.test(item.descrierePiesa || '');
     const esteAnvelopa =
-      !isExplicitNonTire &&
-      !isEcoValoareLine(item.descrierePiesa, item.codArticolFurnizor, true) &&
-      (data.esteAnvelopa === true ||
-        isTireItem({
-          categorie: catName,
-          subcategorie: data.subcategorieNume,
-          denumire: item.descrierePiesa,
-          codArticol,
-        }));
+      data.esteAnvelopa === false
+        ? false
+        : !isExplicitNonTire &&
+          !isEcoValoareLine(item.descrierePiesa, item.codArticolFurnizor, true) &&
+          (data.esteAnvelopa === true ||
+            isTireItem({
+              categorie: catName,
+              subcategorie: data.subcategorieNume,
+              denumire: item.descrierePiesa,
+              codArticol,
+            }));
 
     if (!esteAnvelopa) {
       await this.ensureCategoryAndSubcategoryInDb(catName, data.subcategorieNume, data.tipLichid);
