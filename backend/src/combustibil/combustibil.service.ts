@@ -1951,4 +1951,223 @@ export class CombustibilService {
       setari,
     };
   }
+
+  async restoreGestiuneBackupJson(rawGestiuneId: number, backup: any) {
+    const gestiuneId = await this.resolveGestiuneId(rawGestiuneId);
+    const targetGestiune = await this.prisma.combustibilGestiune.findUniqueOrThrow({
+      where: { id: gestiuneId },
+    });
+
+    if (
+      !backup ||
+      typeof backup !== 'object' ||
+      !Array.isArray(backup.companii) ||
+      !Array.isArray(backup.categorii) ||
+      !Array.isArray(backup.vehicule) ||
+      !Array.isArray(backup.operatiuniStoc) ||
+      !Array.isArray(backup.tranzactii)
+    ) {
+      throw new BadRequestException(
+        'Fișierul JSON nu este un backup valid FleetCMD Combustibil (lipsesc secțiunile companii / categorii / vehicule / operatiuniStoc / tranzactii).',
+      );
+    }
+
+    const setariArr = Array.isArray(backup.setari) ? backup.setari : [];
+
+    const restoredCounts = await this.prisma.$transaction(
+      async (tx) => {
+        // 1. Curățăm exclusiv datele gestiunii țintă (celelalte gestiuni rămân neatinse)
+        await tx.combustibilHistoryLog.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilTranzactie.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilOperatiuneStoc.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilVehicul.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilCategorieVehicul.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilCompanie.deleteMany({ where: { gestiuneId } });
+        await tx.combustibilSetare.deleteMany({ where: { gestiuneId } });
+
+        // 2. Actualizăm metadatele gestiunii din backup (păstrând ID-ul și numele curent)
+        if (backup.gestiune && typeof backup.gestiune === 'object') {
+          const cap = Number(backup.gestiune.capacitateBazin);
+          await tx.combustibilGestiune.update({
+            where: { id: gestiuneId },
+            data: {
+              capacitateBazin: !isNaN(cap) && cap > 0 ? cap : targetGestiune.capacitateBazin,
+              tipCombustibil:
+                typeof backup.gestiune.tipCombustibil === 'string' && backup.gestiune.tipCombustibil.trim()
+                  ? backup.gestiune.tipCombustibil.trim()
+                  : targetGestiune.tipCombustibil,
+              codPunctLucru:
+                backup.gestiune.codPunctLucru !== undefined
+                  ? (backup.gestiune.codPunctLucru ? String(backup.gestiune.codPunctLucru).trim() : null)
+                  : targetGestiune.codPunctLucru,
+            },
+          });
+        }
+
+        // 3. Recreăm companiile și mapăm oldId -> newId
+        const compIdMap = new Map<number, number>();
+        for (const c of backup.companii) {
+          const nume = String(c?.nume || '').trim();
+          if (!nume) continue;
+          const created = await tx.combustibilCompanie.create({
+            data: {
+              nume,
+              cui: c.cui ? String(c.cui).trim() : null,
+              adresa: c.adresa ? String(c.adresa).trim() : null,
+              codProdus: c.codProdus ? String(c.codProdus).trim() : null,
+              gestiuneId,
+            },
+          });
+          if (c.id !== undefined && c.id !== null) {
+            compIdMap.set(Number(c.id), created.id);
+          }
+        }
+
+        // 4. Recreăm categoriile și mapăm oldId -> newId
+        const catIdMap = new Map<number, number>();
+        for (const cat of backup.categorii) {
+          const nume = String(cat?.nume || '').trim();
+          if (!nume) continue;
+          const created = await tx.combustibilCategorieVehicul.create({
+            data: {
+              nume,
+              descriere: cat.descriere ? String(cat.descriere).trim() : null,
+              icon: cat.icon ? String(cat.icon).trim() : 'truck',
+              gestiuneId,
+            },
+          });
+          if (cat.id !== undefined && cat.id !== null) {
+            catIdMap.set(Number(cat.id), created.id);
+          }
+        }
+
+        // 5. Recreăm vehiculele cu deduplicare pe numarAuto + mapare FK
+        const vehIdMap = new Map<number, number>();
+        const seenPlates = new Map<string, number>();
+        for (const v of backup.vehicule) {
+          const plate = String(v?.numarAuto || '').trim().toUpperCase();
+          if (!plate) continue;
+          if (seenPlates.has(plate)) {
+            if (v.id !== undefined && v.id !== null) {
+              vehIdMap.set(Number(v.id), seenPlates.get(plate)!);
+            }
+            continue;
+          }
+          const mappedCompId =
+            v.companieId !== null && v.companieId !== undefined ? (compIdMap.get(Number(v.companieId)) ?? null) : null;
+          const mappedCatId =
+            v.categorieId !== null && v.categorieId !== undefined ? (catIdMap.get(Number(v.categorieId)) ?? null) : null;
+
+          const created = await tx.combustibilVehicul.create({
+            data: {
+              numarAuto: plate,
+              companieId: mappedCompId,
+              categorieId: mappedCatId,
+              gestiuneId,
+            },
+          });
+          seenPlates.set(plate, created.id);
+          if (v.id !== undefined && v.id !== null) {
+            vehIdMap.set(Number(v.id), created.id);
+          }
+        }
+
+        // 6. Recreăm operațiunile de stoc
+        const opsToCreate = backup.operatiuniStoc
+          .map((o: any) => {
+            const dt = o?.data ? new Date(o.data) : new Date();
+            const qty = Number(o?.cantitate);
+            if (isNaN(dt.getTime()) || isNaN(qty)) return null;
+            return {
+              tip: String(o.tip || 'IN').toUpperCase(),
+              cantitate: qty,
+              data: dt,
+              descriere: o.descriere ? String(o.descriere) : null,
+              companieId:
+                o.companieId !== null && o.companieId !== undefined ? (compIdMap.get(Number(o.companieId)) ?? null) : null,
+              gestiuneId,
+            };
+          })
+          .filter(Boolean) as Array<{
+          tip: string;
+          cantitate: number;
+          data: Date;
+          descriere: string | null;
+          companieId: number | null;
+          gestiuneId: number;
+        }>;
+
+        if (opsToCreate.length > 0) {
+          await tx.combustibilOperatiuneStoc.createMany({ data: opsToCreate });
+        }
+
+        // 7. Recreăm tranzacțiile de alimentare
+        const transToCreate = backup.tranzactii
+          .map((t: any) => {
+            const dt = t?.data ? new Date(t.data) : new Date();
+            const qty = Number(t?.cantitate);
+            if (isNaN(dt.getTime()) || isNaN(qty)) return null;
+            const odo = t.odometruKm !== null && t.odometruKm !== undefined && !isNaN(Number(t.odometruKm))
+              ? Number(t.odometruKm)
+              : null;
+            return {
+              data: dt,
+              cantitate: qty,
+              odometruKm: odo,
+              vehiculId:
+                t.vehiculId !== null && t.vehiculId !== undefined ? (vehIdMap.get(Number(t.vehiculId)) ?? null) : null,
+              companieId:
+                t.companieId !== null && t.companieId !== undefined ? (compIdMap.get(Number(t.companieId)) ?? null) : null,
+              gestiuneId,
+            };
+          })
+          .filter(Boolean) as Array<{
+          data: Date;
+          cantitate: number;
+          odometruKm: number | null;
+          vehiculId: number | null;
+          companieId: number | null;
+          gestiuneId: number;
+        }>;
+
+        if (transToCreate.length > 0) {
+          await tx.combustibilTranzactie.createMany({ data: transToCreate });
+        }
+
+        // 8. Recreăm setările gestiunii (inclusiv tanks_config și valorile MC)
+        const setariMap = new Map<string, string>();
+        for (const s of setariArr) {
+          const cheie = String(s?.cheie || '').trim();
+          if (!cheie) continue;
+          setariMap.set(cheie, String(s?.valoare ?? ''));
+        }
+        const setariToCreate = Array.from(setariMap.entries()).map(([cheie, valoare]) => ({
+          cheie,
+          valoare,
+          gestiuneId,
+        }));
+        if (setariToCreate.length > 0) {
+          await tx.combustibilSetare.createMany({ data: setariToCreate });
+        }
+
+        return {
+          companii: compIdMap.size,
+          categorii: catIdMap.size,
+          vehicule: seenPlates.size,
+          operatiuniStoc: opsToCreate.length,
+          tranzactii: transToCreate.length,
+          setari: setariToCreate.length,
+        };
+      },
+      { maxWait: 10000, timeout: 60000 },
+    );
+
+    return {
+      succes: true,
+      gestiuneId,
+      gestiuneNume: targetGestiune.nume,
+      counts: restoredCounts,
+      mesaj: `Backup restaurat cu succes în gestiunea "${targetGestiune.nume}": ${restoredCounts.companii} companii, ${restoredCounts.vehicule} vehicule, ${restoredCounts.operatiuniStoc} operațiuni stoc, ${restoredCounts.tranzactii} alimentări.`,
+    };
+  }
 }

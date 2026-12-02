@@ -1,16 +1,31 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   UploadCloud, Download, CheckCircle2, AlertTriangle, Gauge, Trash2,
-  ArrowRightLeft, Loader2, FileSpreadsheet,
+  ArrowRightLeft, Loader2, FileSpreadsheet, RotateCcw, X,
 } from 'lucide-react';
-import { CombustibilGestiune, combustibilFetch, fmtNum } from './types';
+import { CombustibilGestiune, combustibilFetch, fmtDateTimeRo, fmtNum } from './types';
 import { useAuth } from '@/lib/AuthContext';
 
 interface Props {
   gestiune: CombustibilGestiune | null;
   onImportDone: () => void;
+}
+
+interface PendingRestoreBackup {
+  filename: string;
+  exportedAt?: string;
+  sourceGestiuneName?: string;
+  backup: any;
+  counts: {
+    companii: number;
+    categorii: number;
+    vehicule: number;
+    operatiuniStoc: number;
+    tranzactii: number;
+    setari: number;
+  };
 }
 
 export default function CombustibilImportTab({ gestiune, onImportDone }: Props) {
@@ -21,6 +36,12 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
   const [result, setResult] = useState<any>(null);
   const [selectedDupIds, setSelectedDupIds] = useState<Set<number>>(new Set());
   const [busyDup, setBusyDup] = useState(false);
+
+  // Restore JSON Backup state
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<PendingRestoreBackup | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
 
   if (!gestiune) return null;
 
@@ -136,6 +157,68 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
     }
   };
 
+  const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !Array.isArray(parsed.companii) ||
+        !Array.isArray(parsed.categorii) ||
+        !Array.isArray(parsed.vehicule) ||
+        !Array.isArray(parsed.operatiuniStoc) ||
+        !Array.isArray(parsed.tranzactii)
+      ) {
+        alert(
+          'Fișierul selectat nu este un backup valid FleetCMD Combustibil (.json). Verificați că ați ales fișierul descărcat prin „Descarcă Backup JSON”.',
+        );
+        return;
+      }
+      setRestoreSuccessMsg(null);
+      setPendingRestore({
+        filename: file.name,
+        exportedAt: parsed.exportedAt,
+        sourceGestiuneName: parsed.gestiune?.nume,
+        backup: parsed,
+        counts: {
+          companii: parsed.companii.length,
+          categorii: parsed.categorii.length,
+          vehicule: parsed.vehicule.length,
+          operatiuniStoc: parsed.operatiuniStoc.length,
+          tranzactii: parsed.tranzactii.length,
+          setari: Array.isArray(parsed.setari) ? parsed.setari.length : 0,
+        },
+      });
+    } catch {
+      alert('Fișierul JSON nu a putut fi citit (format JSON invalid).');
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setRestoring(true);
+    try {
+      const res = await combustibilFetch('/backup/restore', {
+        method: 'POST',
+        body: JSON.stringify({
+          gestiuneId: gestiune.id,
+          backup: pendingRestore.backup,
+        }),
+      });
+      setPendingRestore(null);
+      setRestoreSuccessMsg(res?.mesaj || `Backup restaurat cu succes în gestiunea ${gestiune.nume}.`);
+      onImportDone();
+    } catch (err: any) {
+      alert(err?.message || 'Eroare la restaurarea backup-ului.');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -214,17 +297,160 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
                 Puteți descărca oricând o copie completă în format JSON pentru gestiunea activă (companii, vehicule, categorii, intrări stoc, alimentări și setări analiză).
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleExportBackup}
-              className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-500 text-white font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>Descarcă Backup JSON ({gestiune.nume})</span>
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-500 text-white font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Descarcă Backup JSON ({gestiune.nume})</span>
+              </button>
+
+              <div className="pt-2.5 border-t border-morning-200 space-y-2">
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleSelectRestoreFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => restoreInputRef.current?.click()}
+                  disabled={restoring}
+                  className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Restaurează din Backup JSON ({gestiune.nume})</span>
+                </button>
+                <p className="text-[11px] text-sage-600 leading-snug">
+                  Alegeți un fișier <span className="font-mono">.json</span> descărcat anterior; înainte de înlocuirea datelor veți vedea un rezumat complet cu numărul de înregistrări.
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Restore Success Banner */}
+      {restoreSuccessMsg && (
+        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs font-extrabold text-emerald-900">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            <span>{restoreSuccessMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRestoreSuccessMsg(null)}
+            className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Restore Confirmation Modal */}
+      {pendingRestore && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !restoring && setPendingRestore(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-morning-300 shadow-2xl w-full max-w-lg overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4" />
+                <h4 className="font-black text-sm">Confirmare Restaurare Backup ({gestiune.nume})</h4>
+              </div>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => setPendingRestore(null)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-morning-50 border border-morning-200 space-y-1">
+                <div className="font-extrabold text-sapphire-900 truncate">{pendingRestore.filename}</div>
+                <div className="text-[11px] text-sage-600 flex flex-wrap gap-x-4 gap-y-0.5">
+                  {pendingRestore.sourceGestiuneName && (
+                    <span>
+                      Gestiune sursă: <strong className="text-sapphire-900">{pendingRestore.sourceGestiuneName}</strong>
+                    </span>
+                  )}
+                  {pendingRestore.exportedAt && (
+                    <span>
+                      Exportat la: <strong className="font-mono text-sapphire-900">{fmtDateTimeRo(pendingRestore.exportedAt)}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {pendingRestore.sourceGestiuneName &&
+                pendingRestore.sourceGestiuneName.trim().toLowerCase() !== gestiune.nume.trim().toLowerCase() && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-extrabold">Atenție — altă gestiune!</div>
+                      <div className="text-[11px]">
+                        Backup-ul provine din gestiunea <strong>{pendingRestore.sourceGestiuneName}</strong>, dar gestiunea activă selectată este <strong>{gestiune.nume}</strong>. Verificați că doriți într-adevăr să îl restaurați aici.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                {[
+                  { label: 'Companii', val: pendingRestore.counts.companii },
+                  { label: 'Categorii', val: pendingRestore.counts.categorii },
+                  { label: 'Vehicule', val: pendingRestore.counts.vehicule },
+                  { label: 'Operațiuni Stoc', val: pendingRestore.counts.operatiuniStoc },
+                  { label: 'Alimentări', val: pendingRestore.counts.tranzactii },
+                  { label: 'Setări', val: pendingRestore.counts.setari },
+                ].map((stat) => (
+                  <div key={stat.label} className="p-2.5 rounded-xl bg-morning-50 border border-morning-200">
+                    <div className="text-base font-black font-mono text-sapphire-900">{stat.val}</div>
+                    <div className="text-[10px] font-bold uppercase text-sage-600">{stat.label}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="text-[11px] leading-snug">
+                  <strong>Această operațiune va înlocui integral</strong> companiile, vehiculele, operațiunile de stoc, alimentările și setările curente din gestiunea <strong>{gestiune.nume}</strong> cu cele din backup (celelalte gestiuni rămân neatinse). Recomandăm să descărcați mai întâi un backup al stării curente.
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-morning-200">
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => setPendingRestore(null)}
+                  className="px-4 py-2 rounded-xl bg-morning-100 hover:bg-morning-200 font-bold text-slate-700 cursor-pointer disabled:opacity-40"
+                >
+                  Anulează
+                </button>
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={handleConfirmRestore}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {restoring ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                  <span>{restoring ? 'Se restaurează...' : `Confirmă Restaurarea (${gestiune.nume})`}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Import Result Summary */}
       {result && (

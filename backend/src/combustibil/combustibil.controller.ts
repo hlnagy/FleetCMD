@@ -267,4 +267,9 @@ export class CombustibilController {
   exportBackup(@Query('gestiuneId') gestiuneId?: string) {
     return this.service.exportGestiuneBackupJson(gestiuneId ? Number(gestiuneId) : undefined);
   }
+
+  @Post('backup/restore')
+  restoreBackup(@Body() body: { gestiuneId: number; backup: any }) {
+    return this.service.restoreGestiuneBackupJson(Number(body.gestiuneId), body.backup);
+  }
 }
