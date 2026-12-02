@@ -440,12 +440,12 @@ export function generateMobileSnapshotPng(data: CombustibilDashboardData) {
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = '600 10px "Segoe UI", Arial, sans-serif';
-    ctx.fillText(`Intrări: +${fmtNum(s.refill, 0)} L  •  Consum: -${fmtNum(s.consumed, 0)} L`, 42, cy + 43);
+    ctx.fillText(`Intrări: +${fmtNum(s.refill, 2)} L  •  Consum: -${fmtNum(s.consumed, 2)} L`, 42, cy + 43);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = s.isLowStock ? '#f87171' : '#34d399';
     ctx.font = '900 17px "Segoe UI", Arial, sans-serif';
-    ctx.fillText(`${fmtNum(s.current, 1)} L`, W - 38, cy + 31);
+    ctx.fillText(`${fmtNum(s.current, 2)} L`, W - 38, cy + 31);
     if (s.isLowStock) {
       ctx.fillStyle = '#fca5a5';
       ctx.font = '700 9px "Segoe UI", Arial, sans-serif';

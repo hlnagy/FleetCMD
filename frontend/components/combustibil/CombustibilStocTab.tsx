@@ -437,7 +437,7 @@ export default function CombustibilStocTab({
                   active ? 'bg-white/25 text-white' : 'bg-morning-200 text-sapphire-900'
                 }`}
               >
-                {fmtNum(c.current, 0)} L
+                {fmtNum(c.current, 2)} L
               </span>
             </button>
           );

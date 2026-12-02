@@ -213,7 +213,7 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                 Stoc Total Disponibil
               </div>
               <div className="text-2xl font-black font-mono mt-0.5">
-                {fmtNum(data.totalStock, 1)} <span className="text-sm font-bold text-white/75">L</span>
+                {fmtNum(data.totalStock, 2)} <span className="text-sm font-bold text-white/75">L</span>
               </div>
               <div className="mt-2 h-2 rounded-full bg-black/25 overflow-hidden max-w-[85%] mx-auto">
                 <div
@@ -293,7 +293,7 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                           {s.nume}
                         </div>
                         <div className="text-[10px] font-semibold text-sage-600">
-                          Inițial: {fmtNum(s.initial, 1)} L
+                          Inițial: {fmtNum(s.initial, 2)} L
                         </div>
                       </div>
                     </div>
@@ -306,7 +306,7 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                         className="text-2xl font-black font-mono mt-0.5"
                         style={{ color: s.isLowStock ? '#dc2626' : s.colorHex }}
                       >
-                        {fmtNum(s.current, 1)} <span className="text-xs font-bold text-sage-500">L</span>
+                        {fmtNum(s.current, 2)} <span className="text-xs font-bold text-sage-500">L</span>
                       </div>
                       {s.isLowStock && (
                         <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold">
@@ -321,13 +321,13 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                     <div>
                       <div className="text-[9px] font-extrabold uppercase text-sage-500">Intrări</div>
                       <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-mono font-bold">
-                        +{fmtNum(s.refill, 0)}
+                        +{fmtNum(s.refill, 2)}
                       </span>
                     </div>
                     <div>
                       <div className="text-[9px] font-extrabold uppercase text-sage-500">Consum</div>
                       <span className="inline-block px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-mono font-bold">
-                        -{fmtNum(s.consumed, 0)}
+                        -{fmtNum(s.consumed, 2)}
                       </span>
                     </div>
                   </div>
@@ -389,7 +389,7 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                         data.unallocated.count > 0 ? 'text-rose-700' : 'text-sage-600'
                       }`}
                     >
-                      {fmtNum(data.unallocated.consumed, 1)}{' '}
+                      {fmtNum(data.unallocated.consumed, 2)}{' '}
                       <span className="text-xs font-bold text-sage-500">L</span>
                     </div>
                   </div>
