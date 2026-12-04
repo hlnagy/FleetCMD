@@ -16,23 +16,9 @@ import {
   Maximize2,
   Minimize2,
 } from 'lucide-react';
-import { RobotMood } from './FleetRobotOrb';
+import { ChatMessage, FleetQuickKpi, RobotMood } from './types';
 
-export interface ChatMessage {
-  id: string;
-  sender: 'ai' | 'user';
-  text: string;
-  timestamp: string;
-}
-
-export interface FleetQuickKpi {
-  totalVehicles: number;
-  expiredDocs: number;
-  imminentDocs: number;
-  lowStockItems: number;
-  openWorkOrders: number;
-  totalOpenCost: number;
-}
+export type { ChatMessage, FleetQuickKpi };
 
 interface FleetAIChatHUDProps {
   messages: ChatMessage[];

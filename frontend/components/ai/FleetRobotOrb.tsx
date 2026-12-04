@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
+import { RobotMood } from './types';
 
-export type RobotMood = 'idle' | 'thinking' | 'bored' | 'analyzing' | 'alert' | 'happy' | 'speaking';
+export type { RobotMood };
 
 interface FleetRobotOrbProps {
   isOpen: boolean;

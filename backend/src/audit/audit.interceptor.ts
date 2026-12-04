@@ -1,11 +1,18 @@
 import { Injectable, NestInterceptor, ExecutionContext, CallHandler } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 import { AuditService } from './audit.service';
+import { SKIP_AUDIT_KEY } from './skip-audit.decorator';
+
+const READONLY_AI_CHAT_PATHS = new Set(['/ai/chat', '/ai/chat/stream']);
 
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
-  constructor(private readonly auditService: AuditService) {}
+  constructor(
+    private readonly auditService: AuditService,
+    private readonly reflector?: Reflector,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     const http = context.switchToHttp();
@@ -17,9 +24,22 @@ export class AuditInterceptor implements NestInterceptor {
       return next.handle();
     }
 
+    const skipByMetadata = this.reflector?.getAllAndOverride<boolean>(SKIP_AUDIT_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (skipByMetadata) {
+      return next.handle();
+    }
+
     const url = req.url || '';
-    // Skip /auth routes (handled with custom audit details in AuthService) and /audit
-    if (url.includes('/auth') || url.includes('/audit')) {
+    const normalizedPath = String(req.originalUrl || url)
+      .split('?')[0]
+      .replace(/^\/api\/backend/, '')
+      .replace(/\/+$/, '') || '/';
+
+    // Skip /auth routes (handled with custom audit details in AuthService), /audit, and exact read-only AI chat paths
+    if (url.includes('/auth') || url.includes('/audit') || READONLY_AI_CHAT_PATHS.has(normalizedPath)) {
       return next.handle();
     }
 

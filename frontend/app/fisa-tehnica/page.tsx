@@ -5,6 +5,7 @@ import FilterableSelect from '@/components/FilterableSelect';
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   Truck, Plus, Edit3, Clock, DollarSign, Calendar, Layers, Search, CheckCircle2,
   FileText, CircleDot, Droplets, PieChart, Wrench, X, Eye, Settings, ShieldAlert,
@@ -19,6 +20,8 @@ import { useTabWorkspace } from '@/lib/TabWorkspaceContext';
 
 export default function FisaTehnicaPage() {
   const { openTab } = useTabWorkspace();
+  const searchParams = useSearchParams();
+  const urlSearchParam = (searchParams?.get('search') || searchParams?.get('q') || '').trim();
 
   const handleOpenFacturaInEfactura = (numarFactura?: string) => {
     if (!numarFactura || numarFactura === 'Fără Număr' || numarFactura === '-') return;
@@ -49,7 +52,30 @@ export default function FisaTehnicaPage() {
 
   // FILTRE & SORTARE TABEL FLOTĂ
   const [selectedCatFilter, setSelectedCatFilter] = useState('');
-  const [searchQueryFleet, setSearchQueryFleet] = useState('');
+  const [searchQueryFleet, setSearchQueryFleet] = useState(() => urlSearchParam);
+
+  // Deep-link ?search=<numarIntern|numarInmatriculare> wiring (from Robi AI or external tabs)
+  useEffect(() => {
+    if (!urlSearchParam) return;
+    setSearchQueryFleet(urlSearchParam);
+    setSelectedCatFilter('');
+    if (vehicule.length > 0) {
+      const norm = (s?: string) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const targetNorm = norm(urlSearchParam);
+      const exactMatch = vehicule.find(
+        (v: any) =>
+          norm(v.numarIntern) === targetNorm ||
+          norm(v.numarInmatriculare) === targetNorm ||
+          norm(v.serieSasiu) === targetNorm,
+      );
+      if (exactMatch) {
+        setSelectedId(exactMatch.id);
+        setViewMode('fisa_dedicata');
+      } else {
+        setViewMode('lista_tabel');
+      }
+    }
+  }, [urlSearchParam, vehicule]);
   type FleetSortKey = 'numarIntern' | 'inmatriculare' | 'categorie' | 'contor' | 'stare' | 'alerte';
   const [sortKey, setSortKey] = useState<FleetSortKey>('numarIntern');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');

@@ -8,6 +8,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from './public.decorator';
 import { ROLES_KEY } from './roles.decorator';
+import { READONLY_AI_ENDPOINT_KEY } from './readonly-ai-endpoint.decorator';
 import { verifyJwt } from './crypto.util';
 
 @Injectable()
@@ -71,8 +72,17 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     // 5. Restricționare globală pentru utilizatorii cu rol VIEWER: nu pot modifica sau șterge date
+    // Excepție controlată: rutele read-only AI chat marcate cu @ReadOnlyAiEndpoint()
+    const isReadOnlyAiEndpoint = this.reflector.getAllAndOverride<boolean>(READONLY_AI_ENDPOINT_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
     const method = request.method;
-    if (payload.rol === 'VIEWER' && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+    if (
+      payload.rol === 'VIEWER' &&
+      ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) &&
+      !(method === 'POST' && isReadOnlyAiEndpoint)
+    ) {
       throw new ForbiddenException('Utilizatorii cu rolul Vizualizator nu au permisiunea de a efectua modificări în sistem.');
     }
 

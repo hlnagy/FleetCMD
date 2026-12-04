@@ -4,6 +4,7 @@ import { API_BASE_URL } from '@/lib/api';
 import FilterableSelect from '@/components/FilterableSelect';
 
 import { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Wrench, Plus, CheckCircle2, DollarSign, Filter, Search, FileText, X, Trash2,
   ShieldAlert, UserPlus, Users, Check, Clock, PackageCheck, Printer, Eye, Edit3,
@@ -135,6 +136,8 @@ const toInputDateValue = (raw?: string | Date | null): string => {
 
 export default function ComenziLucruPage() {
   const { openTab } = useTabWorkspace();
+  const searchParams = useSearchParams();
+  const urlSearchParam = (searchParams?.get('search') || searchParams?.get('q') || '').trim();
 
   const handleOpenFacturaInEfactura = (numarFactura?: string) => {
     if (!numarFactura || numarFactura === 'Fără Număr' || numarFactura === '-') return;
@@ -162,12 +165,21 @@ export default function ComenziLucruPage() {
   };
 
   // Filtre
-  const [searchQuery, setSearchQuery] = useState(() => comenziCache.searchQuery || '');
-  const [stareFilter, setStareFilter] = useState(() => comenziCache.stareFilter || 'TOATE');
-  const [vehiculFilter, setVehiculFilter] = useState(() => comenziCache.vehiculFilter || 'TOATE');
-  const [mecanicFilter, setMecanicFilter] = useState(() => comenziCache.mecanicFilter || 'TOATE');
+  const [searchQuery, setSearchQuery] = useState(() => urlSearchParam || comenziCache.searchQuery || '');
+  const [stareFilter, setStareFilter] = useState(() => (urlSearchParam ? 'TOATE' : comenziCache.stareFilter || 'TOATE'));
+  const [vehiculFilter, setVehiculFilter] = useState(() => (urlSearchParam ? 'TOATE' : comenziCache.vehiculFilter || 'TOATE'));
+  const [mecanicFilter, setMecanicFilter] = useState(() => (urlSearchParam ? 'TOATE' : comenziCache.mecanicFilter || 'TOATE'));
   const [dateStartFilter, setDateStartFilter] = useState('');
   const [dateEndFilter, setDateEndFilter] = useState('');
+
+  // Deep-link ?search=<numarComanda> wiring (from Robi AI or external tabs)
+  useEffect(() => {
+    if (!urlSearchParam) return;
+    setSearchQuery(urlSearchParam);
+    setStareFilter('TOATE');
+    setVehiculFilter('TOATE');
+    setMecanicFilter('TOATE');
+  }, [urlSearchParam]);
 
   // Sync cache with filters
   useEffect(() => {
