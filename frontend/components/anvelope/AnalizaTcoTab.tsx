@@ -28,6 +28,7 @@ export interface AnalizaTcoTabProps {
 }
 
 type StareScope = 'TOATE' | 'CASATA' | 'MONTATA';
+type AxleScope = 'TOATE' | 'TRACTIUNE' | 'DIRECTIE' | 'SEMIREMORCA' | 'ALTUL';
 
 type SortKey =
   | 'marca'
@@ -35,12 +36,21 @@ type SortKey =
   | 'montateCount'
   | 'casateCount'
   | 'avgKm'
+  | 'medianKm'
   | 'maxKm'
   | 'totalKm'
   | 'avgPrice'
   | 'costPer10kKm';
 
 type SortDir = 'asc' | 'desc';
+
+interface EFRefPriceInfo {
+  price: number;
+  date: string | null;
+  supplier: string | null;
+  invoice: string | null;
+  byDim: Record<string, number>;
+}
 
 interface NormalizedTire {
   id: string;
@@ -50,6 +60,7 @@ interface NormalizedTire {
   furnizor: string;
   serieAnvelopa: string;
   stare: string;
+  tipAxa: Exclude<AxleScope, 'TOATE'>;
   categorieVehicul: string;
   effectiveKm: number;
   pretAchizitie: number;
@@ -62,12 +73,15 @@ interface DimensionBreakdown {
   casateCount: number;
   kmCount: number;
   avgKm: number | null;
+  medianKm: number | null;
   maxKm: number;
   totalKm: number;
   pricedCount: number;
   avgPrice: number | null;
+  priceFromEFactura: boolean;
   costSampleCount: number;
   costPer10kKm: number | null;
+  costEstimatedFromEFactura: boolean;
 }
 
 interface BrandStats {
@@ -78,12 +92,16 @@ interface BrandStats {
   inStocCount: number;
   kmCount: number;
   avgKm: number | null;
+  medianKm: number | null;
   maxKm: number;
   totalKm: number;
   pricedCount: number;
   avgPrice: number | null;
+  priceFromEFactura: boolean;
+  efRefMeta: EFRefPriceInfo | null;
   costSampleCount: number;
   costPer10kKm: number | null;
+  costEstimatedFromEFactura: boolean;
   dimensions: DimensionBreakdown[];
 }
 
@@ -148,16 +166,71 @@ function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, 'ro-RO', { numeric: true, sensitivity: 'base' });
 }
 
+function computeMedian(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function normalizeDimKey(raw: string): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/R(\d)/, ' R$1');
+}
+
+function classifyAxleFallback(a: any): Exclude<AxleScope, 'TOATE'> {
+  const fromApi = String(a?.tipAxa || '').toUpperCase();
+  if (fromApi === 'TRACTIUNE' || fromApi === 'DIRECTIE' || fromApi === 'SEMIREMORCA' || fromApi === 'ALTUL') {
+    return fromApi;
+  }
+  const cat = String(a?.categorieVehiculEfectiva || a?.vehicul?.categorieEnum || '').toUpperCase();
+  const ax = Number(a?.pozitieAx?.numarAx || 0);
+  const dim = String(a?.dimensiune || '').toUpperCase().replace(/\s+/g, '');
+  if (cat === 'SEMIREMORCA' || cat === 'REMORCA') return 'SEMIREMORCA';
+  if (cat === 'CAP_TRACTOR' && ax === 2) return 'TRACTIUNE';
+  if ((cat === 'CAMION_8X4' || cat === 'BASCULANTA') && (ax === 3 || ax === 4)) return 'TRACTIUNE';
+  if ((cat === 'CAP_TRACTOR' && ax === 1) || ((cat === 'CAMION_8X4' || cat === 'BASCULANTA') && (ax === 1 || ax === 2))) {
+    return 'DIRECTIE';
+  }
+  if (dim.includes('385/65R22.5')) return 'SEMIREMORCA';
+  return 'ALTUL';
+}
+
 export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [stareScope, setStareScope] = useState<StareScope>('TOATE');
+  const [axleScope, setAxleScope] = useState<AxleScope>('TOATE');
+  const [excludeUnder1000Km, setExcludeUnder1000Km] = useState<boolean>(true);
   const [selectedDimensiune, setSelectedDimensiune] = useState('');
   const [selectedCategorie, setSelectedCategorie] = useState('');
   const [selectedFurnizor, setSelectedFurnizor] = useState('');
 
-  const [sortKey, setSortKey] = useState<SortKey>('totalCount');
+  const [sortKey, setSortKey] = useState<SortKey>('avgKm');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [expandedBrands, setExpandedBrands] = useState<Record<string, boolean>>({});
+
+  // Build map of e-Factura reference net unit prices per brand from /anvelope/comparatie-tco
+  const efRefPriceMap = useMemo(() => {
+    const map = new Map<string, EFRefPriceInfo>();
+    if (!Array.isArray(tcoData)) return map;
+    for (const row of tcoData) {
+      const marca = String(row?.marca || '').trim().toUpperCase();
+      const refPrice = Number(row?.pretReferintaEFactura || 0);
+      if (marca && refPrice > 0) {
+        map.set(marca, {
+          price: refPrice,
+          date: row.pretReferintaEFacturaData || null,
+          supplier: row.pretReferintaEFacturaFurnizor || null,
+          invoice: row.pretReferintaEFacturaFactura || null,
+          byDim: row.pretReferintaEFacturaDimensiuni || {},
+        });
+      }
+    }
+    return map;
+  }, [tcoData]);
 
   // 1. Normalize all tires once per flotaAnvelope change
   const normalizedTires = useMemo<NormalizedTire[]>(() => {
@@ -166,7 +239,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       const brand = (a?.marca || 'Nespecificat').trim().toUpperCase() || 'NESPECIFICAT';
       const dim = (a?.dimensiune || '').trim().toUpperCase();
       const furnizor = (a?.furnizor || '').trim();
-      const categorie = (a?.vehicul?.categorieEnum || '').trim().toUpperCase();
+      const categorie = (a?.categorieVehiculEfectiva || a?.vehicul?.categorieEnum || '').trim().toUpperCase();
       const pret = Number(a?.pretAchizitie) || 0;
 
       return {
@@ -177,6 +250,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         furnizor,
         serieAnvelopa: (a?.serieAnvelopa || '').trim(),
         stare: (a?.stare || '').trim().toUpperCase(),
+        tipAxa: classifyAxleFallback(a),
         categorieVehicul: categorie,
         effectiveKm: getEffectiveKm(a),
         pretAchizitie: pret > 0 ? pret : 0,
@@ -217,8 +291,8 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
     return { dimensiuni, categorii, furnizori };
   }, [normalizedTires]);
 
-  // 3. Base filter (everything except Stare scope) so scope chip counts stay contextual
-  const baseFilteredTires = useMemo(() => {
+  // 3. Base filter (search + dropdowns, before Stare and Axle chips so chip counts stay contextual)
+  const dropdownFilteredTires = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return normalizedTires.filter((t) => {
       if (selectedDimensiune && t.dimensiune !== selectedDimensiune) return false;
@@ -236,6 +310,29 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       return true;
     });
   }, [normalizedTires, searchQuery, selectedDimensiune, selectedCategorie, selectedFurnizor]);
+
+  const baseFilteredTires = useMemo(() => {
+    if (axleScope === 'TOATE') return dropdownFilteredTires;
+    return dropdownFilteredTires.filter((t) => t.tipAxa === axleScope);
+  }, [dropdownFilteredTires, axleScope]);
+
+  const axleCounts = useMemo(() => {
+    const scopedByStare =
+      stareScope === 'TOATE'
+        ? dropdownFilteredTires
+        : dropdownFilteredTires.filter((t) => t.stare === stareScope);
+    const counts = {
+      TOATE: scopedByStare.length,
+      TRACTIUNE: 0,
+      DIRECTIE: 0,
+      SEMIREMORCA: 0,
+      ALTUL: 0,
+    };
+    for (const t of scopedByStare) {
+      counts[t.tipAxa]++;
+    }
+    return counts;
+  }, [dropdownFilteredTires, stareScope]);
 
   const scopeCounts = useMemo(() => {
     let casate = 0;
@@ -257,9 +354,13 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
     return baseFilteredTires.filter((t) => t.stare === stareScope);
   }, [baseFilteredTires, stareScope]);
 
+  const minKmThreshold = excludeUnder1000Km ? 1000 : 1;
+
   const hasActiveFilters =
     Boolean(searchQuery.trim()) ||
     stareScope !== 'TOATE' ||
+    axleScope !== 'TOATE' ||
+    !excludeUnder1000Km ||
     Boolean(selectedDimensiune) ||
     Boolean(selectedCategorie) ||
     Boolean(selectedFurnizor);
@@ -267,12 +368,14 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
   const handleResetFilters = () => {
     setSearchQuery('');
     setStareScope('TOATE');
+    setAxleScope('TOATE');
+    setExcludeUnder1000Km(true);
     setSelectedDimensiune('');
     setSelectedCategorie('');
     setSelectedFurnizor('');
   };
 
-  // 5. Aggregate Brand Stats + Inline Dimension Breakdowns
+  // 5. Aggregate Brand Stats + Inline Dimension Breakdowns (with Median KM & e-Factura ref price fallback)
   const brandStats = useMemo<BrandStats[]>(() => {
     const brandMap = new Map<
       string,
@@ -283,6 +386,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         inStocCount: number;
         kmCount: number;
         kmSum: number;
+        kmValues: number[];
         maxKm: number;
         pricedCount: number;
         priceSum: number;
@@ -297,6 +401,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
             casateCount: number;
             kmCount: number;
             kmSum: number;
+            kmValues: number[];
             maxKm: number;
             pricedCount: number;
             priceSum: number;
@@ -318,6 +423,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
           inStocCount: 0,
           kmCount: 0,
           kmSum: 0,
+          kmValues: [],
           maxKm: 0,
           pricedCount: 0,
           priceSum: 0,
@@ -334,9 +440,10 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       else if (t.stare === 'CASATA') b.casateCount++;
       else if (t.stare === 'IN_STOC') b.inStocCount++;
 
-      if (t.effectiveKm > 0) {
+      if (t.effectiveKm >= minKmThreshold) {
         b.kmCount++;
         b.kmSum += t.effectiveKm;
+        b.kmValues.push(t.effectiveKm);
         if (t.effectiveKm > b.maxKm) b.maxKm = t.effectiveKm;
       }
 
@@ -345,7 +452,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         b.priceSum += t.pretAchizitie;
       }
 
-      if (t.pretAchizitie > 0 && t.effectiveKm > 0) {
+      if (t.pretAchizitie > 0 && t.effectiveKm >= minKmThreshold) {
         b.costSampleCount++;
         b.costPriceSum += t.pretAchizitie;
         b.costKmSum += t.effectiveKm;
@@ -360,6 +467,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
           casateCount: 0,
           kmCount: 0,
           kmSum: 0,
+          kmValues: [],
           maxKm: 0,
           pricedCount: 0,
           priceSum: 0,
@@ -374,9 +482,10 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       if (t.stare === 'MONTATA') d.montateCount++;
       else if (t.stare === 'CASATA') d.casateCount++;
 
-      if (t.effectiveKm > 0) {
+      if (t.effectiveKm >= minKmThreshold) {
         d.kmCount++;
         d.kmSum += t.effectiveKm;
+        d.kmValues.push(t.effectiveKm);
         if (t.effectiveKm > d.maxKm) d.maxKm = t.effectiveKm;
       }
 
@@ -385,7 +494,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         d.priceSum += t.pretAchizitie;
       }
 
-      if (t.pretAchizitie > 0 && t.effectiveKm > 0) {
+      if (t.pretAchizitie > 0 && t.effectiveKm >= minKmThreshold) {
         d.costSampleCount++;
         d.costPriceSum += t.pretAchizitie;
         d.costKmSum += t.effectiveKm;
@@ -394,22 +503,56 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
 
     const result: BrandStats[] = [];
     brandMap.forEach((b, marca) => {
+      const efRef = efRefPriceMap.get(marca) || null;
       const dimensions: DimensionBreakdown[] = Array.from(b.dimMap.entries())
-        .map(([dimensiune, d]) => ({
-          dimensiune,
-          totalCount: d.totalCount,
-          montateCount: d.montateCount,
-          casateCount: d.casateCount,
-          kmCount: d.kmCount,
-          avgKm: d.kmCount > 0 ? d.kmSum / d.kmCount : null,
-          maxKm: d.maxKm,
-          totalKm: d.kmSum,
-          pricedCount: d.pricedCount,
-          avgPrice: d.pricedCount > 0 ? d.priceSum / d.pricedCount : null,
-          costSampleCount: d.costSampleCount,
-          costPer10kKm: d.costKmSum > 0 ? (d.costPriceSum / d.costKmSum) * 10000 : null,
-        }))
+        .map(([dimensiune, d]) => {
+          const avgKm = d.kmCount > 0 ? d.kmSum / d.kmCount : null;
+          const medianKm = computeMedian(d.kmValues);
+          const recordedAvgPrice = d.pricedCount > 0 ? d.priceSum / d.pricedCount : null;
+          const dimRefPrice = efRef?.byDim?.[normalizeDimKey(dimensiune)] ?? efRef?.price ?? null;
+          const effectiveAvgPrice = recordedAvgPrice !== null ? recordedAvgPrice : dimRefPrice;
+          const priceFromEFactura = recordedAvgPrice === null && dimRefPrice !== null;
+
+          const exactCostPer10k = d.costKmSum > 0 ? (d.costPriceSum / d.costKmSum) * 10000 : null;
+          const estCostPer10k =
+            exactCostPer10k === null && effectiveAvgPrice !== null && avgKm && avgKm > 0
+              ? (effectiveAvgPrice / avgKm) * 10000
+              : null;
+
+          return {
+            dimensiune,
+            totalCount: d.totalCount,
+            montateCount: d.montateCount,
+            casateCount: d.casateCount,
+            kmCount: d.kmCount,
+            avgKm,
+            medianKm,
+            maxKm: d.maxKm,
+            totalKm: d.kmSum,
+            pricedCount: d.pricedCount,
+            avgPrice: effectiveAvgPrice,
+            priceFromEFactura,
+            costSampleCount: d.costSampleCount,
+            costPer10kKm: exactCostPer10k !== null ? exactCostPer10k : estCostPer10k,
+            costEstimatedFromEFactura: exactCostPer10k === null && estCostPer10k !== null,
+          };
+        })
         .sort((a, x) => x.totalCount - a.totalCount || naturalCompare(a.dimensiune, x.dimensiune));
+
+      const brandAvgKm = b.kmCount > 0 ? b.kmSum / b.kmCount : null;
+      const brandMedianKm = computeMedian(b.kmValues);
+      const recordedBrandPrice = b.pricedCount > 0 ? b.priceSum / b.pricedCount : null;
+      const selectedDimNorm = selectedDimensiune ? normalizeDimKey(selectedDimensiune) : '';
+      const brandEfPrice =
+        (selectedDimNorm && efRef?.byDim?.[selectedDimNorm]) || efRef?.price || null;
+      const effectiveBrandPrice = recordedBrandPrice !== null ? recordedBrandPrice : brandEfPrice;
+      const brandPriceFromEF = recordedBrandPrice === null && brandEfPrice !== null;
+
+      const exactBrandCost10k = b.costKmSum > 0 ? (b.costPriceSum / b.costKmSum) * 10000 : null;
+      const estBrandCost10k =
+        exactBrandCost10k === null && effectiveBrandPrice !== null && brandAvgKm && brandAvgKm > 0
+          ? (effectiveBrandPrice / brandAvgKm) * 10000
+          : null;
 
       result.push({
         marca,
@@ -418,19 +561,23 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         casateCount: b.casateCount,
         inStocCount: b.inStocCount,
         kmCount: b.kmCount,
-        avgKm: b.kmCount > 0 ? b.kmSum / b.kmCount : null,
+        avgKm: brandAvgKm,
+        medianKm: brandMedianKm,
         maxKm: b.maxKm,
         totalKm: b.kmSum,
         pricedCount: b.pricedCount,
-        avgPrice: b.pricedCount > 0 ? b.priceSum / b.pricedCount : null,
+        avgPrice: effectiveBrandPrice,
+        priceFromEFactura: brandPriceFromEF,
+        efRefMeta: efRef,
         costSampleCount: b.costSampleCount,
-        costPer10kKm: b.costKmSum > 0 ? (b.costPriceSum / b.costKmSum) * 10000 : null,
+        costPer10kKm: exactBrandCost10k !== null ? exactBrandCost10k : estBrandCost10k,
+        costEstimatedFromEFactura: exactBrandCost10k === null && estBrandCost10k !== null,
         dimensions,
       });
     });
 
     return result;
-  }, [filteredTires]);
+  }, [filteredTires, minKmThreshold, efRefPriceMap, selectedDimensiune]);
 
   // 6. Executive KPIs
   const kpis = useMemo(() => {
@@ -438,6 +585,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
     let casateCount = 0;
     let kmCount = 0;
     let kmSum = 0;
+    const kmValues: number[] = [];
     let maxKm = 0;
     let pricedCount = 0;
     let priceSum = 0;
@@ -449,9 +597,10 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       if (t.stare === 'MONTATA') montateCount++;
       else if (t.stare === 'CASATA') casateCount++;
 
-      if (t.effectiveKm > 0) {
+      if (t.effectiveKm >= minKmThreshold) {
         kmCount++;
         kmSum += t.effectiveKm;
+        kmValues.push(t.effectiveKm);
         if (t.effectiveKm > maxKm) maxKm = t.effectiveKm;
       }
 
@@ -460,14 +609,22 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
         priceSum += t.pretAchizitie;
       }
 
-      if (t.pretAchizitie > 0 && t.effectiveKm > 0) {
+      if (t.pretAchizitie > 0 && t.effectiveKm >= minKmThreshold) {
         costSampleCount++;
         costPriceSum += t.pretAchizitie;
         costKmSum += t.effectiveKm;
       }
     }
 
-    // Longest-lasting brand (>= 3 tires with km > 0)
+    // Best estimated cost/10k km across brands with e-Factura reference when exact price+km sample is 0
+    const brandsWithCost = brandStats.filter((b) => b.costPer10kKm !== null && b.kmCount >= 2);
+    const efEstimatedBrandCount = brandsWithCost.filter((b) => b.costEstimatedFromEFactura).length;
+    const avgBrandEstCost10k =
+      costKmSum === 0 && brandsWithCost.length > 0
+        ? brandsWithCost.reduce((s, b) => s + (b.costPer10kKm || 0), 0) / brandsWithCost.length
+        : null;
+
+    // Longest-lasting brand (>= 3 tires with km >= threshold)
     const longestBrand =
       brandStats
         .filter((b) => b.kmCount >= 3 && b.avgKm !== null)
@@ -486,16 +643,19 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
       casateCount,
       kmCount,
       avgFleetKm: kmCount > 0 ? kmSum / kmCount : null,
+      medianFleetKm: computeMedian(kmValues),
       maxKm,
       totalKm: kmSum,
       pricedCount,
       avgFleetPrice: pricedCount > 0 ? priceSum / pricedCount : null,
       costSampleCount,
-      costPer10kKm: costKmSum > 0 ? (costPriceSum / costKmSum) * 10000 : null,
+      costPer10kKm: costKmSum > 0 ? (costPriceSum / costKmSum) * 10000 : avgBrandEstCost10k,
+      costIsEFacturaEstimate: costKmSum === 0 && avgBrandEstCost10k !== null,
+      efEstimatedBrandCount,
       longestBrand,
       mostUsedBrand,
     };
-  }, [filteredTires, brandStats]);
+  }, [filteredTires, brandStats, minKmThreshold]);
 
   // 7. Chart 1: Top 10 brands by longevity (>= 2 tires with km > 0)
   const topLongevityBrands = useMemo(() => {
@@ -641,71 +801,152 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
           </div>
         </div>
 
-        {/* Stare scope chips */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setStareScope('TOATE')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
-              stareScope === 'TOATE'
-                ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
-                : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
-            }`}
-          >
-            <span>Toate</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
-                stareScope === 'TOATE'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-morning-100 text-sage-700'
-              }`}
-            >
-              {formatInt(scopeCounts.toate)}
-            </span>
-          </button>
+        {/* Stare scope chips + Tip Axă filter + Noise threshold */}
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-sage-600 mr-0.5">
+                Stare:
+              </span>
+              <button
+                type="button"
+                onClick={() => setStareScope('TOATE')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
+                  stareScope === 'TOATE'
+                    ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
+                    : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
+                }`}
+              >
+                <span>Toate</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
+                    stareScope === 'TOATE'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-morning-100 text-sage-700'
+                  }`}
+                >
+                  {formatInt(scopeCounts.toate)}
+                </span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setStareScope('CASATA')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
-              stareScope === 'CASATA'
-                ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
-                : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
-            }`}
-            title="Ideal pentru măsurarea longevității reale pe ciclu complet de viață"
-          >
-            <span>Doar Casate (ciclu complet)</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
-                stareScope === 'CASATA'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-roseash-100 text-terracotta-700'
-              }`}
-            >
-              {formatInt(scopeCounts.casate)}
-            </span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setStareScope('CASATA')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
+                  stareScope === 'CASATA'
+                    ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
+                    : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
+                }`}
+                title="Ideal pentru măsurarea longevității reale pe ciclu complet de viață"
+              >
+                <span>Doar Casate (ciclu complet)</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
+                    stareScope === 'CASATA'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-roseash-100 text-terracotta-700'
+                  }`}
+                >
+                  {formatInt(scopeCounts.casate)}
+                </span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setStareScope('MONTATA')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
-              stareScope === 'MONTATA'
-                ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
-                : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
-            }`}
-          >
-            <span>Doar Montate</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
-                stareScope === 'MONTATA'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-sapphire-50 text-sapphire-700'
-              }`}
+              <button
+                type="button"
+                onClick={() => setStareScope('MONTATA')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
+                  stareScope === 'MONTATA'
+                    ? 'bg-sapphire-500 text-white border-sapphire-500 shadow-xs'
+                    : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
+                }`}
+              >
+                <span>Doar Montate</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
+                    stareScope === 'MONTATA'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-sapphire-50 text-sapphire-700'
+                  }`}
+                >
+                  {formatInt(scopeCounts.montate)}
+                </span>
+              </button>
+            </div>
+
+            {/* Outlier Noise Toggle */}
+            <label
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-morning-100 border border-morning-300 text-xs font-bold text-sapphire-900 cursor-pointer select-none"
+              title="Exclude din media și mediana de rulaj anvelopele sub 1.000 km (ex: abia montate sau explozii premature)"
             >
-              {formatInt(scopeCounts.montate)}
+              <input
+                type="checkbox"
+                checked={excludeUnder1000Km}
+                onChange={(e) => setExcludeUnder1000Km(e.target.checked)}
+                className="rounded border-morning-300 text-sapphire-600 focus:ring-sapphire-500 cursor-pointer"
+              />
+              <span>Exclude rulaj &lt; 1.000 km</span>
+            </label>
+          </div>
+
+          {/* Tip Axă filter chips (Tracțiune / Direcție / Semiremorcă / Altele) */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-sage-600 mr-0.5">
+              Tip Axă:
             </span>
-          </button>
+            {(
+              [
+                { key: 'TOATE', label: 'Toate Axele', count: axleCounts.TOATE, title: 'Toate pozițiile de axe' },
+                {
+                  key: 'TRACTIUNE',
+                  label: 'Tracțiune (Motrice)',
+                  count: axleCounts.TRACTIUNE,
+                  title: 'Axe motrice: Cap Tractor axa 2, Camion 8x4 axe 3-4, roți duble INT/EXT (inclusiv istoric casate)',
+                },
+                {
+                  key: 'DIRECTIE',
+                  label: 'Direcție (Față)',
+                  count: axleCounts.DIRECTIE,
+                  title: 'Axe directoare (axa 1 Cap Tractor, axe 1-2 Camion 8x4)',
+                },
+                {
+                  key: 'SEMIREMORCA',
+                  label: 'Semiremorcă',
+                  count: axleCounts.SEMIREMORCA,
+                  title: 'Anvelope semiremorcă / remorcă (385/65 R22.5 etc.)',
+                },
+                {
+                  key: 'ALTUL',
+                  label: 'Utilaje / Altele',
+                  count: axleCounts.ALTUL,
+                  title: 'Utilaje carieră, turisme sau poziții neclasificate',
+                },
+              ] as const
+            ).map((item) => {
+              const active = axleScope === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setAxleScope(item.key)}
+                  title={item.title}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-2 cursor-pointer ${
+                    active
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white text-sapphire-900 border-morning-300 hover:bg-morning-100'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-morning-100 text-sage-700'
+                    }`}
+                  >
+                    {formatInt(item.count)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Search + Dropdowns */}
@@ -915,6 +1156,10 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                 <>
                   Din <span className="font-mono font-bold text-sapphire-900">{formatInt(kpis.costSampleCount)}</span> buc cu preț &amp; rulaj
                 </>
+              ) : kpis.costIsEFacturaEstimate ? (
+                <>
+                  Estimat din preț <span className="font-bold text-sapphire-700">e-Factura</span> ({kpis.efEstimatedBrandCount} mărci)
+                </>
               ) : (
                 'Fără anvelope cu preț și rulaj'
               )}
@@ -981,9 +1226,16 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                         </span>
                       </div>
 
-                      <span className="font-mono font-extrabold text-sapphire-900 tabular-nums shrink-0">
-                        {formatInt(avg)} KM
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                        {b.medianKm !== null && (
+                          <span className="text-[10px] font-semibold text-sage-600 hidden sm:inline">
+                            med. {formatInt(b.medianKm)}
+                          </span>
+                        )}
+                        <span className="font-extrabold text-sapphire-900">
+                          {formatInt(avg)} KM
+                        </span>
+                      </div>
                     </div>
 
                     <div className="h-2.5 w-full rounded-full bg-morning-100 overflow-hidden border border-morning-200/70">
@@ -1178,6 +1430,17 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                 <th className="p-3 text-right">
                   <button
                     type="button"
+                    onClick={() => handleSort('medianKm')}
+                    className="inline-flex items-center justify-end gap-1 hover:text-sapphire-900 transition cursor-pointer uppercase ml-auto"
+                    title="Valoarea mediană (rezistentă la extreme/explozii premature)"
+                  >
+                    <span>Rulaj Median (KM)</span>
+                    {renderSortIcon('medianKm')}
+                  </button>
+                </th>
+                <th className="p-3 text-right">
+                  <button
+                    type="button"
                     onClick={() => handleSort('maxKm')}
                     className="inline-flex items-center justify-end gap-1 hover:text-sapphire-900 transition cursor-pointer uppercase ml-auto"
                   >
@@ -1221,7 +1484,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
             <tbody className="divide-y divide-morning-200">
               {sortedBrands.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-sage-600 font-medium">
+                  <td colSpan={10} className="p-8 text-center text-sage-600 font-medium">
                     Nu există anvelope care să corespundă filtrelor active.
                   </td>
                 </tr>
@@ -1291,6 +1554,14 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                           )}
                         </td>
 
+                        <td className="p-3 text-right font-mono font-bold text-sapphire-800 tabular-nums">
+                          {b.medianKm !== null ? (
+                            formatInt(b.medianKm)
+                          ) : (
+                            <span className="text-sage-500 font-semibold">N/A</span>
+                          )}
+                        </td>
+
                         <td className="p-3 text-right font-mono font-semibold text-sage-700 tabular-nums">
                           {b.maxKm > 0 ? formatInt(b.maxKm) : <span className="text-sage-500">N/A</span>}
                         </td>
@@ -1301,12 +1572,27 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
 
                         <td className="p-3 text-right font-mono font-bold text-sapphire-900 tabular-nums">
                           {b.avgPrice !== null ? (
-                            <div>
-                              <span>{formatCurrency(b.avgPrice)}</span>
-                              {b.pricedCount < b.totalCount && (
-                                <span className="block text-[10px] font-normal text-sage-600">
-                                  {b.pricedCount} cu preț
+                            <div
+                              title={
+                                b.priceFromEFactura && b.efRefMeta
+                                  ? `Preț referință net e-Factura (${b.efRefMeta.supplier || 'Furnizor'}, fact. ${b.efRefMeta.invoice || '-'}, ${b.efRefMeta.date || '-'})`
+                                  : undefined
+                              }
+                            >
+                              <span>
+                                {b.priceFromEFactura ? '~' : ''}
+                                {formatCurrency(b.avgPrice)}
+                              </span>
+                              {b.priceFromEFactura ? (
+                                <span className="block text-[9px] font-sans font-bold text-sapphire-700 uppercase">
+                                  ref. e-Factura
                                 </span>
+                              ) : (
+                                b.pricedCount < b.totalCount && (
+                                  <span className="block text-[10px] font-normal text-sage-600">
+                                    {b.pricedCount} cu preț
+                                  </span>
+                                )
                               )}
                             </div>
                           ) : (
@@ -1316,9 +1602,23 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
 
                         <td className="p-3 text-right font-mono font-extrabold tabular-nums">
                           {b.costPer10kKm !== null ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
-                              {formatCurrency(b.costPer10kKm)} RON
-                            </span>
+                            <div>
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-lg border ${
+                                  b.costEstimatedFromEFactura
+                                    ? 'bg-sapphire-50 border-sapphire-200 text-sapphire-800'
+                                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                }`}
+                              >
+                                {b.costEstimatedFromEFactura ? '~' : ''}
+                                {formatCurrency(b.costPer10kKm)} RON
+                              </span>
+                              {b.costEstimatedFromEFactura && (
+                                <span className="block text-[9px] font-sans font-semibold text-sage-600 mt-0.5">
+                                  est. e-Factura
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-sage-500 font-semibold">N/A</span>
                           )}
@@ -1328,7 +1628,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                       {/* INLINE EXPANDABLE BREAKDOWN BY DIMENSIUNE */}
                       {isExpanded && (
                         <tr className="bg-morning-50">
-                          <td colSpan={9} className="px-4 py-3">
+                          <td colSpan={10} className="px-4 py-3">
                             <div className="pl-6 border-l-2 border-sapphire-400 space-y-2">
                               <div className="flex items-center justify-between">
                                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-sapphire-800">
@@ -1348,6 +1648,7 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                                       <th className="px-3 py-2 text-right">Montate</th>
                                       <th className="px-3 py-2 text-right">Casate</th>
                                       <th className="px-3 py-2 text-right">Rulaj Mediu (KM)</th>
+                                      <th className="px-3 py-2 text-right">Rulaj Median (KM)</th>
                                       <th className="px-3 py-2 text-right">Rulaj Max (KM)</th>
                                       <th className="px-3 py-2 text-right">Preț Mediu (RON)</th>
                                       <th className="px-3 py-2 text-right">Cost / 10k KM</th>
@@ -1371,15 +1672,20 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                                         <td className="px-3 py-2 text-right font-mono font-bold text-sapphire-900 tabular-nums">
                                           {d.avgKm !== null ? `${formatInt(d.avgKm)} KM` : 'N/A'}
                                         </td>
+                                        <td className="px-3 py-2 text-right font-mono font-semibold text-sapphire-800 tabular-nums">
+                                          {d.medianKm !== null ? `${formatInt(d.medianKm)} KM` : 'N/A'}
+                                        </td>
                                         <td className="px-3 py-2 text-right font-mono text-sage-700 tabular-nums">
                                           {d.maxKm > 0 ? `${formatInt(d.maxKm)} KM` : 'N/A'}
                                         </td>
                                         <td className="px-3 py-2 text-right font-mono text-sapphire-900 tabular-nums">
-                                          {d.avgPrice !== null ? `${formatCurrency(d.avgPrice)} RON` : 'N/A'}
+                                          {d.avgPrice !== null
+                                            ? `${d.priceFromEFactura ? '~' : ''}${formatCurrency(d.avgPrice)} RON`
+                                            : 'N/A'}
                                         </td>
                                         <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
                                           {d.costPer10kKm !== null
-                                            ? `${formatCurrency(d.costPer10kKm)} RON`
+                                            ? `${d.costEstimatedFromEFactura ? '~' : ''}${formatCurrency(d.costPer10kKm)} RON`
                                             : 'N/A'}
                                         </td>
                                       </tr>
@@ -1408,6 +1714,9 @@ export default function AnalizaTcoTab({ flotaAnvelope, tcoData }: AnalizaTcoTabP
                   <td className="p-3 text-right font-mono tabular-nums">{formatInt(kpis.casateCount)}</td>
                   <td className="p-3 text-right font-mono tabular-nums">
                     {kpis.avgFleetKm !== null ? formatInt(kpis.avgFleetKm) : 'N/A'}
+                  </td>
+                  <td className="p-3 text-right font-mono tabular-nums">
+                    {kpis.medianFleetKm !== null ? formatInt(kpis.medianFleetKm) : 'N/A'}
                   </td>
                   <td className="p-3 text-right font-mono tabular-nums">
                     {kpis.maxKm > 0 ? formatInt(kpis.maxKm) : 'N/A'}

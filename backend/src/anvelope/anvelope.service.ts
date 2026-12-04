@@ -243,6 +243,51 @@ export class AnvelopeService {
   }
 
   // Centralizator Flotă Anvelope
+  private classifyTireAxleRole(a: any): {
+    tipAxa: 'TRACTIUNE' | 'DIRECTIE' | 'SEMIREMORCA' | 'ALTUL';
+    categorieEfectiva: string;
+  } {
+    const cat = String(
+      a?.vehicul?.categorieEnum || a?.istoricPermutari?.[0]?.vehicul?.categorieEnum || '',
+    )
+      .trim()
+      .toUpperCase();
+    const ax = Number(a?.pozitieAx?.numarAx || 0);
+    const posCode = String(a?.pozitieAx?.codPozitie || '').toUpperCase();
+    const permStr = (a?.istoricPermutari || [])
+      .map((p: any) => `${p?.pozitieSursaCod || ''} ${p?.pozitieDestCod || ''}`)
+      .join(' ')
+      .toUpperCase();
+    const dimNorm = String(a?.dimensiune || '').toUpperCase().replace(/\s+/g, '');
+
+    let tipAxa: 'TRACTIUNE' | 'DIRECTIE' | 'SEMIREMORCA' | 'ALTUL' = 'ALTUL';
+    if (cat === 'SEMIREMORCA' || cat === 'REMORCA') {
+      tipAxa = 'SEMIREMORCA';
+    } else if (cat === 'CAP_TRACTOR' && (ax === 2 || /\b2\//.test(permStr))) {
+      tipAxa = 'TRACTIUNE';
+    } else if (
+      (cat === 'CAMION_8X4' || cat === 'BASCULANTA' || cat === 'CAMION_6X4') &&
+      (ax === 3 || ax === 4 || /\b[34]\//.test(permStr))
+    ) {
+      tipAxa = 'TRACTIUNE';
+    } else if (
+      (dimNorm.includes('315/80R22.5') || dimNorm.includes('315/70R22.5')) &&
+      (/\/(INT|EXT)/.test(posCode) || /\b[234]\/(STG|DR)\/(INT|EXT)/.test(permStr))
+    ) {
+      tipAxa = 'TRACTIUNE';
+    } else if (
+      (cat === 'CAP_TRACTOR' && (ax === 1 || /\b1\//.test(permStr))) ||
+      ((cat === 'CAMION_8X4' || cat === 'BASCULANTA' || cat === 'CAMION_6X4') &&
+        (ax === 1 || ax === 2 || /\b[12]\//.test(permStr)))
+    ) {
+      tipAxa = 'DIRECTIE';
+    } else if (dimNorm.includes('385/65R22.5')) {
+      tipAxa = 'SEMIREMORCA';
+    }
+
+    return { tipAxa, categorieEfectiva: cat };
+  }
+
   async getFlotaAnvelope() {
     const anvelope = await this.prisma.anvelopa.findMany({
       include: {
@@ -250,6 +295,15 @@ export class AnvelopeService {
         pozitieAx: true,
         depozit: true,
         masuratori: { orderBy: { dataMasurare: 'desc' }, take: 1 },
+        istoricPermutari: {
+          select: {
+            pozitieSursaCod: true,
+            pozitieDestCod: true,
+            vehicul: { select: { categorieEnum: true } },
+          },
+          orderBy: { dataPermutare: 'desc' },
+          take: 3,
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -259,8 +313,11 @@ export class AnvelopeService {
       const kmPeVehicul = vContor > (a.kilometrajMontare || 0) ? vContor - (a.kilometrajMontare || 0) : 0;
       const totalKmRulati = Math.round((a.rulajTotalKm || 0) + kmPeVehicul);
       const esteKritica = totalKmRulati > 150000;
+      const { tipAxa, categorieEfectiva } = this.classifyTireAxleRole(a);
       return {
         ...a,
+        tipAxa,
+        categorieVehiculEfectiva: categorieEfectiva,
         rulajTotalCalculat: totalKmRulati,
         uzuraPct: Math.min(100, Math.round((totalKmRulati / 150000) * 100)),
         esteKritica,
@@ -1163,31 +1220,154 @@ export class AnvelopeService {
   }
 
   async getComparatieMarcireTCO() {
-    const anvelope = await this.prisma.anvelopa.findMany({
-      include: { masuratori: true },
-    });
+    const [anvelope, efacturaTireItems] = await Promise.all([
+      this.prisma.anvelopa.findMany({
+        select: {
+          marca: true,
+          dimensiune: true,
+          pretAchizitie: true,
+          costResapareTotal: true,
+          rulajTotalKm: true,
+        },
+      }),
+      this.prisma.eFacturaItem.findMany({
+        where: {
+          stare: { not: 'ELIMINAT' },
+          pretUnitar: { gt: 100 },
+          OR: [
+            { descrierePiesa: { contains: 'R22.5', mode: 'insensitive' } },
+            { descrierePiesa: { contains: 'R22', mode: 'insensitive' } },
+            { descrierePiesa: { contains: 'R25', mode: 'insensitive' } },
+            { descrierePiesa: { contains: '315/80', mode: 'insensitive' } },
+            { descrierePiesa: { contains: '385/65', mode: 'insensitive' } },
+            { descrierePiesa: { contains: 'anvelop', mode: 'insensitive' } },
+          ],
+        },
+        select: {
+          descrierePiesa: true,
+          pretUnitar: true,
+          cantitate: true,
+          observatiiIntern: true,
+          factura: {
+            select: {
+              numarFactura: true,
+              dataFactura: true,
+              numeVanzator: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 300,
+      }),
+    ]);
 
     const marcile = new Map<string, { count: number; costTotal: number; rulajTotal: number }>();
 
     anvelope.forEach((a) => {
-      const marca = a.marca.toUpperCase();
+      const marca = (a.marca || 'NESPECIFICAT').trim().toUpperCase();
       if (!marcile.has(marca)) {
         marcile.set(marca, { count: 0, costTotal: 0, rulajTotal: 0 });
       }
       const data = marcile.get(marca)!;
       data.count += 1;
-      data.costTotal += a.pretAchizitie + a.costResapareTotal;
-      data.rulajTotal += Math.max(100, a.rulajTotalKm);
+      data.costTotal += (a.pretAchizitie || 0) + (a.costResapareTotal || 0);
+      data.rulajTotal += Math.max(100, a.rulajTotalKm || 0);
     });
 
+    // Build e-Factura reference net unit price per brand (and per brand+dimension)
+    const validEfItems = efacturaTireItems.filter((it) => {
+      const obs = String(it.observatiiIntern || '');
+      if (obs.startsWith('Repartizat pe ') || obs.startsWith('Reducere aplicată pe ')) return false;
+      const desc = String(it.descrierePiesa || '').toUpperCase();
+      if (/\b(MONTAJ|DEMONTAJ|ECHILIBR|REPARAT|PETIC|VALVA|TAXA\s+ECO)\b/.test(desc)) return false;
+      return Number(it.pretUnitar || 0) > 100 && Number(it.cantitate || 0) > 0;
+    });
+
+    const extractDimNorm = (text: string): string | null => {
+      const m = text.toUpperCase().match(/\b(\d{3}\/\d{2}\s*R\s*\d{2}(?:\.5)?|\d{2}\.\d\s*R\s*\d{2})\b/);
+      if (!m) return null;
+      return m[1]
+        .replace(/\s+/g, '')
+        .replace(/R22(?!\.5)/, 'R22.5')
+        .replace(/R(\d)/, ' R$1');
+    };
+
+    const brandNames = Array.from(marcile.keys()).sort((a, b) => b.length - a.length);
+    const efRefByBrand = new Map<
+      string,
+      {
+        priceSum: number;
+        qtySum: number;
+        latestPrice: number;
+        latestDate: string | null;
+        latestSupplier: string | null;
+        latestInvoice: string | null;
+        byDim: Record<string, { priceSum: number; qtySum: number }>;
+      }
+    >();
+
+    for (const it of validEfItems) {
+      const descUpper = String(it.descrierePiesa || '').toUpperCase();
+      // Match all fleet brands whose exact name or primary brand word appears in the e-Factura tire description
+      const exactMatches = brandNames.filter((brand) => brand.length >= 3 && descUpper.includes(brand));
+      const matchedBrands =
+        exactMatches.length > 0
+          ? exactMatches
+          : brandNames.filter((brand) => {
+              const token = brand.split(' ')[0];
+              return token.length >= 4 && descUpper.includes(token);
+            });
+      if (matchedBrands.length === 0) continue;
+
+      const price = Number(it.pretUnitar);
+      const qty = Math.max(1, Number(it.cantitate || 1));
+      const dim = extractDimNorm(descUpper);
+      const invDate = it.factura?.dataFactura ? it.factura.dataFactura.toISOString().slice(0, 10) : null;
+
+      for (const matchedBrand of matchedBrands) {
+        let entry = efRefByBrand.get(matchedBrand);
+        if (!entry) {
+          entry = {
+            priceSum: 0,
+            qtySum: 0,
+            latestPrice: price,
+            latestDate: invDate,
+            latestSupplier: it.factura?.numeVanzator || null,
+            latestInvoice: it.factura?.numarFactura || null,
+            byDim: {},
+          };
+          efRefByBrand.set(matchedBrand, entry);
+        }
+        entry.priceSum += price * qty;
+        entry.qtySum += qty;
+        if (dim) {
+          if (!entry.byDim[dim]) entry.byDim[dim] = { priceSum: 0, qtySum: 0 };
+          entry.byDim[dim].priceSum += price * qty;
+          entry.byDim[dim].qtySum += qty;
+        }
+      }
+    }
+
     const rezultat = Array.from(marcile.entries()).map(([marca, data]) => {
-      const tcoPer1000Km = (data.costTotal / (data.rulajTotal / 1000));
+      const tcoPer1000Km = data.costTotal / (data.rulajTotal / 1000);
+      const efRef = efRefByBrand.get(marca);
+      const dimPrices: Record<string, number> = {};
+      if (efRef) {
+        for (const [dk, dv] of Object.entries(efRef.byDim)) {
+          dimPrices[dk] = Number((dv.priceSum / dv.qtySum).toFixed(2));
+        }
+      }
       return {
         marca,
         numarAnvelope: data.count,
         costMediuAchizitie: Number((data.costTotal / data.count).toFixed(2)),
         rulajMediuKm: Number((data.rulajTotal / data.count).toFixed(0)),
         tcoPer1000Km: Number(tcoPer1000Km.toFixed(2)),
+        pretReferintaEFactura: efRef ? Number((efRef.priceSum / efRef.qtySum).toFixed(2)) : null,
+        pretReferintaEFacturaData: efRef?.latestDate || null,
+        pretReferintaEFacturaFurnizor: efRef?.latestSupplier || null,
+        pretReferintaEFacturaFactura: efRef?.latestInvoice || null,
+        pretReferintaEFacturaDimensiuni: dimPrices,
       };
     });
 
