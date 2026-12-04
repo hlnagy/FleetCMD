@@ -25,10 +25,10 @@ import {
 import { RobiToolsService } from './tools/robi-tools.service';
 import { GeminiProviderAdapter } from './providers/gemini-provider.adapter';
 
-const TOTAL_BUDGET_MS = 42_000;
-const PER_TURN_TIMEOUT_MS = 15_000;
+const TOTAL_BUDGET_MS = 45_000;
+const PER_TURN_TIMEOUT_MS = 16_000;
 const PER_TOOL_TIMEOUT_MS = 5_000;
-const MAX_AGENT_LOOPS = 6;
+const MAX_AGENT_LOOPS = 8;
 const MAX_OUTPUT_TOKENS = 4096;
 const LLM_TEMPERATURE = 0.15;
 const KPI_CACHE_TTL_MS = 20_000;
@@ -286,10 +286,11 @@ export class AiService implements OnModuleInit {
 ## 5. Indicatori Rapizi Flotă (Live)
 Vehicule active: **${kpi.activeVehicles}/${kpi.totalVehicles}** · Documente expirate: **${kpi.expiredDocs}** · Expiră în 30 zile: **${kpi.imminentDocs}** · Comenzi deschise: **${kpi.openOrders}** · Stoc critic efectiv: **${kpi.lowStockItems}**
 
-## 6. Strategie Instrumente (Preferă Tier 1!)
-- Folosește MAI ÎNTÂI instrumentele semantice Tier 1 (\`get_fleet_overview_and_alerts\`, \`get_vehicle_360\`, \`query_warehouse_available_stock\`, \`query_tires_and_tco\`, \`query_workshop_and_notes\`, \`query_fluids_and_leaks\`, \`query_fleet_costs_and_efactura\`, \`query_combustibil_ledger\`, \`get_fleetcmd_navigation_help\`) pentru că garantează regulile exacte de gestiune.
-- Poți apela **mai multe instrumente în paralel** în același pas când întrebarea acoperă mai multe module.
-- Folosește Tier 2 (\`query_readonly_prisma\` sau \`execute_readonly_sql_analytics\`) doar pentru întrebări analitice ad-hoc / multi-tabel pe care instrumentele Tier 1 nu le acoperă direct.
+## 6. Strategie Instrumente (Rapiditate & Precizie — Preferă Tier 1!)
+- Folosește MAI ÎNTÂI instrumentele semantice Tier 1 (\`get_fleet_overview_and_alerts\`, \`get_vehicle_360\`, \`query_warehouse_available_stock\`, \`query_tires_and_tco\`, \`query_workshop_and_notes\`, \`query_fluids_and_leaks\`, \`query_fleet_costs_and_efactura\`, \`query_combustibil_ledger\`, \`get_fleetcmd_navigation_help\`) pentru că garantează regulile exacte de gestiune într-un singur apel.
+- Pentru întrebări despre **piese/materiale folosite pe un utilaj sau stație și când** (ex: *"am folosit vreo sită pe stația mare? și când"*), apelează direct \`query_workshop_and_notes({ partSearch: "sita", vehiculQuery: "STATIE_MARE" })\` (sau doar \`partSearch: "sita"\` ca să nu ratezi niciun deviz!).
+- Poți apela **mai multe instrumente în paralel** în același pas când întrebarea acoperă mai multe module. Răspunde imediat ce ai datele necesare (țintește 1–2 pași de instrumente, nu face interogări redundante!).
+- Dacă folosești \`execute_readonly_sql_analytics\`, pune ÎNTOTDEAUNA ghilimele duble \`"..."\` pe tabele și pe coloanele camelCase din PostgreSQL (ex: \`ecl."pilonCost"\`, \`cl."dataDeschidere"\`, \`v."categorieEnum"\`).
 
 ## 7. Harta Rutelor FleetCMD (Disponibile pentru ${role})
 ${routeIndex}
@@ -422,20 +423,29 @@ ${dmmfSchema}${memorySection}`;
     try {
       let finalReply = '';
       let gatheredAnyToolData = false;
+      let usedOfflineEngine = false;
+      const collectedToolSummaries: Array<{ tool: string; args: Record<string, any>; result: any }> = [];
 
       for (let loop = 0; loop < MAX_AGENT_LOOPS; loop++) {
         const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
         // If budget is running tight after gathering tool data, run one final synthesis turn without tools
-        const forceSynthesis = gatheredAnyToolData && (remainingMs < 9500 || loop === MAX_AGENT_LOOPS - 1);
+        const forceSynthesis = gatheredAnyToolData && (remainingMs < 11000 || loop === MAX_AGENT_LOOPS - 1);
 
         if (remainingMs < 2500) {
           abortedByBudget = true;
           break;
         }
 
-        const turnTimeout = Math.min(PER_TURN_TIMEOUT_MS, Math.max(4000, remainingMs - 1000));
+        const turnTimeout = Math.min(PER_TURN_TIMEOUT_MS, Math.max(5000, remainingMs - 1000));
         if (forceSynthesis) {
           emit?.({ type: 'status', message: 'Sintetizez răspunsul final pe baza datelor colectate...' });
+          // Attach an explicit text instruction on the last turn so the model synthesizes immediately
+          const lastContent = contents[contents.length - 1];
+          if (lastContent && lastContent.role === 'user' && Array.isArray(lastContent.parts)) {
+            lastContent.parts.push({
+              text: 'Ai colectat deja datele de mai sus. NU mai apela niciun instrument — răspunde acum clar, structurat și complet utilizatorului pe baza rezultatelor obținute.',
+            });
+          }
         }
 
         const turn = await this.llmProvider.generateTurn({
@@ -459,7 +469,7 @@ ${dmmfSchema}${memorySection}`;
           break;
         }
 
-        // Preserve model's function-call turn verbatim (including thoughtSignature if returned by Gemini 2.5)
+        // Preserve model's function-call turn verbatim (including thoughtSignature if returned by Gemini)
         contents.push({
           role: 'model',
           parts:
@@ -497,6 +507,7 @@ ${dmmfSchema}${memorySection}`;
                 ok: !result?.error,
                 ...(result?.error ? { error: String(result.error) } : {}),
               });
+              collectedToolSummaries.push({ tool: fc.name, args: fc.args, result });
               return {
                 functionResponse: {
                   name: fc.name,
@@ -526,15 +537,54 @@ ${dmmfSchema}${memorySection}`;
         contents.push({ role: 'user', parts: toolResponses });
       }
 
+      // Rescue text-only synthesis if the loop gathered live DB data but ended without final text
+      if (!finalReply && collectedToolSummaries.length > 0 && Date.now() - startedAt < TOTAL_BUDGET_MS + 5000) {
+        try {
+          emit?.({ type: 'status', message: 'Formulez răspunsul final din datele găsite...' });
+          const compactEvidence = collectedToolSummaries
+            .slice(-4)
+            .map((s) => `### Rezultat ${s.tool}\n${JSON.stringify(s.result).slice(0, 4500)}`)
+            .join('\n\n');
+          const rescueTurn = await this.llmProvider.generateTurn({
+            systemPrompt,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Întrebarea utilizatorului: ${message}\n\nDatele reale deja colectate din baza de date FleetCMD:\n${compactEvidence}\n\nRăspunde clar, precis, cu date exacte și link-uri interne în limba utilizatorului.`,
+                  },
+                ],
+              },
+            ],
+            tools: [],
+            disableTools: true,
+            temperature: LLM_TEMPERATURE,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+            turnTimeoutMs: 12000,
+          });
+          if (rescueTurn.text) {
+            finalReply = rescueTurn.text;
+            modelUsed = rescueTurn.modelUsed;
+            totalPromptTokens += rescueTurn.promptTokens || 0;
+            totalOutputTokens += rescueTurn.outputTokens || 0;
+          }
+        } catch (rescueErr: any) {
+          console.warn('[Robi AI] Text-only rescue synthesis failed:', rescueErr?.message || rescueErr);
+        }
+      }
+
       if (!finalReply) {
-        // Fallback synthesis or deterministic live DB summary if loop exited cleanly without text
+        // Only fall back to deterministic offline engine if Gemini genuinely produced no answer
         finalReply = await this.processLiveOfflineEngine(message, user, kpi, toolsExecuted, emit);
         fallbackUsed = true;
+        usedOfflineEngine = true;
+        modelUsed = 'fleet-deterministic-v3';
       }
 
       const response = this.finalizeResponse({
         reply: finalReply,
-        source: finalReply && !fallbackUsed ? 'gemini' : this.llmProvider.isConfigured() ? 'gemini' : 'offline_engine',
+        source: usedOfflineEngine ? 'offline_engine' : 'gemini',
         model: modelUsed,
         fallbackUsed,
         toolsExecuted,

@@ -7,8 +7,10 @@ import {
   LlmProviderMetadata,
 } from './llm-provider.interface';
 
-const DEFAULT_PRIMARY_MODEL = 'gemini-3.6-flash';
-const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash';
+const DEFAULT_TERTIARY_MODEL = 'gemini-3.6-flash';
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000; // 10 min skip when a model hits 429 RESOURCE_EXHAUSTED
 
 function mapSchemaTypeToSdk(schema: any): any {
   if (!schema || typeof schema !== 'object') return schema;
@@ -67,6 +69,7 @@ function createTurnAbortSignal(
 export class GeminiProviderAdapter implements LlmProviderAdapter {
   private client: GoogleGenAI | null = null;
   private cachedKey = '';
+  private readonly modelCooldownUntil = new Map<string, number>();
 
   private getApiKey(): string {
     return (process.env.GEMINI_API_KEY || '').trim();
@@ -78,6 +81,14 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
 
   private getFallbackModel(): string {
     return (process.env.AI_MODEL_FALLBACK || DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL;
+  }
+
+  private getModelCandidates(): string[] {
+    const ordered = [this.getPrimaryModel(), this.getFallbackModel(), DEFAULT_TERTIARY_MODEL].filter(Boolean);
+    const unique = Array.from(new Set(ordered));
+    const now = Date.now();
+    const healthy = unique.filter((m) => (this.modelCooldownUntil.get(m) || 0) <= now);
+    return healthy.length > 0 ? healthy : unique;
   }
 
   isConfigured(): boolean {
@@ -106,9 +117,25 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
   }
 
   private buildToolsConfig(tools: ToolDeclarationSpec[], disableTools?: boolean) {
-    if (disableTools || !tools || tools.length === 0) {
+    if (!tools || tools.length === 0) {
+      return { tools: undefined, toolConfig: undefined };
+    }
+
+    const mappedTools = [
+      {
+        functionDeclarations: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: mapSchemaTypeToSdk(t.parameters),
+        })),
+      },
+    ];
+
+    if (disableTools) {
+      // Gemini requires `tools` declarations to remain attached so `mode: NONE` is enforced cleanly
+      // when prior turns in `contents` contain functionCall / functionResponse parts.
       return {
-        tools: undefined,
+        tools: mappedTools,
         toolConfig: {
           functionCallingConfig: {
             mode: FunctionCallingConfigMode.NONE,
@@ -118,15 +145,7 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
     }
 
     return {
-      tools: [
-        {
-          functionDeclarations: tools.map((t) => ({
-            name: t.name,
-            description: t.description,
-            parameters: mapSchemaTypeToSdk(t.parameters),
-          })),
-        },
-      ],
+      tools: mappedTools,
       toolConfig: {
         functionCallingConfig: {
           mode: FunctionCallingConfigMode.AUTO,
@@ -198,22 +217,32 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
   }
 
   async generateTurn(params: LlmGenerateTurnParams): Promise<LlmTurnResult> {
-    const primary = this.getPrimaryModel();
-    const fallback = this.getFallbackModel();
+    const candidates = this.getModelCandidates();
+    let lastError: any = null;
 
-    try {
-      return await this.invokeSingleModel(primary, params, false);
-    } catch (primaryErr: any) {
-      // If parent budget already expired or fallback equals primary, fail fast
-      if (params.signal?.aborted || !fallback || fallback === primary) {
-        throw primaryErr;
+    // Try at most 2 healthy models (primary + single fast fallback) so Vercel 60s budget is never blown
+    for (let i = 0; i < Math.min(2, candidates.length); i++) {
+      const model = candidates[i];
+      const isFallback = model !== this.getPrimaryModel();
+      try {
+        return await this.invokeSingleModel(model, params, isFallback);
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err || '');
+        if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('NOT_FOUND')) {
+          this.modelCooldownUntil.set(model, Date.now() + QUOTA_COOLDOWN_MS);
+        }
+        if (params.signal?.aborted) {
+          throw err;
+        }
+        if (i + 1 < Math.min(2, candidates.length)) {
+          console.warn(
+            `[Robi AI] Model ${model} failed (${msg.slice(0, 140)}); retrying once with ${candidates[i + 1]}`,
+          );
+        }
       }
-
-      // Single fast fallback retry (never cascading 5 x 25s retries!)
-      console.warn(
-        `[Robi AI] Primary model ${primary} failed (${primaryErr?.message || primaryErr}); retrying once with fallback ${fallback}`,
-      );
-      return await this.invokeSingleModel(fallback, params, true);
     }
+
+    throw lastError || new Error('Nu a putut fi apelat niciun model Gemini.');
   }
 }

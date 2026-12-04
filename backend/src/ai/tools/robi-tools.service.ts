@@ -121,14 +121,18 @@ export class RobiToolsService {
       {
         name: 'query_workshop_and_notes',
         description:
-          'Interoghează devizele/comenzile de lucru (ComandaLucru + ElementComandaLucru), jurnalul de note atelier Kanban (NotaAtelier cu prioritate și checklist), sarcinile de mentenanță preventivă (SarcinaMentenanta) și mecanicii.',
+          'Interoghează devizele/comenzile de lucru (ComandaLucru + liniile ElementComandaLucru cu date, cantități, prețuri), jurnalul de note atelier Kanban (NotaAtelier cu prioritate și checklist), sarcinile de mentenanță preventivă și mecanicii. Suportă căutare directă după piesă/material (partSearch, ex: sita, rulment, curea) și după vehicul sau categorie (ex: STATIE_MARE, CAP_TRACTOR).',
         parameters: {
           type: 'OBJECT',
           properties: {
+            partSearch: {
+              type: 'STRING',
+              description: 'Opțional: caută piese/lucrări folosite pe devize sau în note atelier (ex: sita, filtru, alternator, curea)',
+            },
             comandaStare: { type: 'STRING', description: 'Opțional: IN_LUCRU, DEVALIDAT, FINALIZAT, ANULAT sau OPEN (IN_LUCRU+DEVALIDAT)' },
-            notaStatus: { type: 'STRING', description: 'Opțional: OPEN (nefinalizate), DE_REZOLVAT, TERMEN_LIMITA, IN_ASTEPTARE_PIESE, IN_PROGRES, REZOLVAT' },
+            notaStatus: { type: 'STRING', description: 'Opțional: OPEN (nefinalizate), ALL, DE_REZOLVAT, TERMEN_LIMITA, IN_ASTEPTARE_PIESE, IN_PROGRES, REZOLVAT' },
             prioritate: { type: 'STRING', description: 'Opțional: CRITIC, URGENT, NORMAL, SCAZUT' },
-            vehiculQuery: { type: 'STRING', description: 'Opțional: număr intern sau înmatriculare vehicul' },
+            vehiculQuery: { type: 'STRING', description: 'Opțional: număr intern, înmatriculare, model sau categorie (ex: STATIE_MARE, SITE, BV-01)' },
             mecanic: { type: 'STRING', description: 'Opțional: numele mecanicului responsabil' },
             fromDate: { type: 'STRING', description: 'Opțional: dată început YYYY-MM-DD' },
             toDate: { type: 'STRING', description: 'Opțional: dată sfârșit YYYY-MM-DD' },
@@ -1137,6 +1141,7 @@ export class RobiToolsService {
   // ============================================================================
   async queryWorkshopAndNotes(args: Record<string, any>, user: AiUserContext) {
     const roDb = createReadOnlyAiPrismaClient(this.prisma, user);
+    const partSearch = args?.partSearch ? String(args.partSearch).trim() : null;
     const comandaStare = args?.comandaStare ? String(args.comandaStare).trim().toUpperCase() : null;
     const notaStatus = args?.notaStatus ? String(args.notaStatus).trim().toUpperCase() : null;
     const prioritate = args?.prioritate ? String(args.prioritate).trim().toUpperCase() : null;
@@ -1154,6 +1159,17 @@ export class RobiToolsService {
     if (mecanic) {
       comandaWhere.mecanicResponsabil = { contains: mecanic, mode: 'insensitive' };
     }
+    if (partSearch) {
+      comandaWhere.elementeComanda = {
+        some: {
+          OR: [
+            { descriere: { contains: partSearch, mode: 'insensitive' } },
+            { observatiiIntern: { contains: partSearch, mode: 'insensitive' } },
+            { provenienta: { contains: partSearch, mode: 'insensitive' } },
+          ],
+        },
+      };
+    }
     if (fromDate && !Number.isNaN(fromDate.getTime())) {
       comandaWhere.dataDeschidere = { ...(comandaWhere.dataDeschidere || {}), gte: fromDate };
     }
@@ -1164,13 +1180,20 @@ export class RobiToolsService {
     }
 
     const notaWhere: Record<string, any> = {};
-    if (!notaStatus || notaStatus === 'OPEN') {
+    if ((!notaStatus && !partSearch) || notaStatus === 'OPEN') {
       notaWhere.status = { not: 'REZOLVAT' };
-    } else if (notaStatus !== 'ALL') {
+    } else if (notaStatus && notaStatus !== 'ALL') {
       notaWhere.status = notaStatus;
     }
     if (prioritate) notaWhere.prioritate = prioritate;
     if (mecanic) notaWhere.mecanicAsignat = { contains: mecanic, mode: 'insensitive' };
+    if (partSearch) {
+      notaWhere.OR = [
+        { titlu: { contains: partSearch, mode: 'insensitive' } },
+        { descriere: { contains: partSearch, mode: 'insensitive' } },
+        { checklistJson: { contains: partSearch, mode: 'insensitive' } },
+      ];
+    }
 
     const [comenzi, note, mecanici, serializedComponents] = await Promise.all([
       roDb.comandaLucru.findMany({
@@ -1184,13 +1207,22 @@ export class RobiToolsService {
           mecanicResponsabil: true,
           valoareContorLaExecutie: true,
           observatii: true,
-          vehicul: { select: { numarIntern: true, numarInmatriculare: true, categorieEnum: true } },
+          vehicul: { select: { numarIntern: true, numarInmatriculare: true, marca: true, model: true, categorieEnum: true } },
           elementeComanda: {
-            select: { pilonCost: true, descriere: true, cantitate: true, pretUnitar: true, costTotal: true },
+            select: {
+              pilonCost: true,
+              descriere: true,
+              cantitate: true,
+              pretUnitar: true,
+              costTotal: true,
+              provenienta: true,
+              furnizor: true,
+              numarFactura: true,
+            },
           },
         },
         orderBy: { dataDeschidere: 'desc' },
-        take: 80,
+        take: 120,
       }),
       roDb.notaAtelier.findMany({
         where: notaWhere,
@@ -1207,7 +1239,7 @@ export class RobiToolsService {
           checklistJson: true,
           comandaLucruNumar: true,
           createdAt: true,
-          vehicul: { select: { numarIntern: true, numarInmatriculare: true } },
+          vehicul: { select: { numarIntern: true, numarInmatriculare: true, marca: true, model: true, categorieEnum: true } },
         },
         orderBy: [{ pinuit: 'desc' }, { createdAt: 'desc' }],
         take: 60,
@@ -1232,23 +1264,18 @@ export class RobiToolsService {
     ]);
 
     const normVeh = vehiculQuery ? normalizeSearch(vehiculQuery) : null;
-    const filteredComenzi = normVeh
-      ? comenzi.filter(
-          (c: any) =>
-            c.vehicul &&
-            (normalizeSearch(c.vehicul.numarIntern).includes(normVeh) ||
-              normalizeSearch(c.vehicul.numarInmatriculare).includes(normVeh)),
-        )
-      : comenzi;
+    const matchesVeh = (v: any) => {
+      if (!normVeh) return true;
+      if (!v) return false;
+      const fields = [v.numarIntern, v.numarInmatriculare, v.categorieEnum, v.marca, v.model];
+      return fields.some((f) => {
+        const nf = normalizeSearch(f);
+        return nf && (nf.includes(normVeh) || normVeh.includes(nf));
+      });
+    };
 
-    const filteredNote = normVeh
-      ? note.filter(
-          (n: any) =>
-            n.vehicul &&
-            (normalizeSearch(n.vehicul.numarIntern).includes(normVeh) ||
-              normalizeSearch(n.vehicul.numarInmatriculare).includes(normVeh)),
-        )
-      : note;
+    const filteredComenzi = comenzi.filter((c: any) => matchesVeh(c.vehicul));
+    const filteredNote = note.filter((n: any) => matchesVeh(n.vehicul));
 
     const priorityRank: Record<string, number> = { CRITIC: 0, URGENT: 1, NORMAL: 2, SCAZUT: 3 };
     filteredNote.sort((a: any, b: any) => (priorityRank[a.prioritate] ?? 9) - (priorityRank[b.prioritate] ?? 9));
@@ -1278,22 +1305,42 @@ export class RobiToolsService {
       };
     });
 
+    const partLower = partSearch ? partSearch.toLowerCase() : null;
+
     return {
       workOrders: {
         count: filteredComenzi.length,
         items: filteredComenzi.slice(0, 35).map((c: any) => {
+          const elements = c.elementeComanda || [];
           const totalCost = safeRound(
-            (c.elementeComanda || []).reduce((s: number, e: any) => s + Number(e.costTotal || 0), 0),
+            elements.reduce((s: number, e: any) => s + Number(e.costTotal || 0), 0),
           );
+          const matchingElements = partLower
+            ? elements.filter(
+                (e: any) =>
+                  String(e.descriere || '').toLowerCase().includes(partLower) ||
+                  String(e.provenienta || '').toLowerCase().includes(partLower),
+              )
+            : elements.slice(0, 8);
           return {
             numarComanda: c.numarComanda,
             stare: c.stare,
             vehicul: c.vehicul ? `${c.vehicul.numarIntern} (${c.vehicul.numarInmatriculare})` : '-',
+            categorieVehicul: c.vehicul?.categorieEnum || null,
             dataDeschidere: formatRoDate(c.dataDeschidere),
             dataFinalizare: formatRoDate(c.dataFinalizare),
             mecanicResponsabil: c.mecanicResponsabil,
             totalCostRON: totalCost,
-            itemsCount: (c.elementeComanda || []).length,
+            itemsCount: elements.length,
+            elements: matchingElements.map((e: any) => ({
+              descriere: wrapUntrustedText(e.descriere, 150),
+              pilonCost: e.pilonCost,
+              cantitate: e.cantitate,
+              pretUnitar: safeRound(e.pretUnitar, 2),
+              costTotal: safeRound(e.costTotal, 2),
+              provenienta: wrapUntrustedText(e.provenienta, 80),
+              numarFactura: e.numarFactura,
+            })),
             observatii: wrapUntrustedText(c.observatii, 180),
             deepLink: `/comenzi-lucru?search=${encodeURIComponent(c.numarComanda)}`,
           };
