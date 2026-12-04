@@ -430,6 +430,7 @@ async function run() {
       },
       transferStoc: { findMany: async () => [] },
       anvelopa: {
+        count: async () => 1,
         findMany: async () => [
           {
             id: 't1',
@@ -554,9 +555,9 @@ async function run() {
     assert.strictEqual(stockRes.items[0].isEffectiveCritical, true);
 
     const tireRes = await unitTools.queryTiresAndTco({}, adminUser);
-    assert.strictEqual(tireRes.summary.criticeSub3mm, 1);
-    assert.strictEqual(tireRes.summary.criticePeste150kKm, 1);
-    const inStockTire = tireRes.items.find((t: any) => t.serieAnvelopa === 'SN-2');
+    assert.strictEqual(tireRes.summary.criticeSub3mmActiveOnly, 1);
+    assert.strictEqual(tireRes.summary.criticePeste150kKmActiveOnly, 1);
+    const inStockTire = tireRes.sampleItems.find((t: any) => t.serieAnvelopa === 'SN-2');
     assert.strictEqual(inStockTire.profilNota, 'nemăsurat / neinițializat');
     assert.strictEqual(inStockTire.conditieStoc, 'NOUĂ');
 

@@ -289,6 +289,7 @@ Vehicule active: **${kpi.activeVehicles}/${kpi.totalVehicles}** · Documente exp
 ## 6. Strategie Instrumente (Rapiditate & Precizie — Preferă Tier 1!)
 - Folosește MAI ÎNTÂI instrumentele semantice Tier 1 (\`get_fleet_overview_and_alerts\`, \`get_vehicle_360\`, \`query_warehouse_available_stock\`, \`query_tires_and_tco\`, \`query_workshop_and_notes\`, \`query_fluids_and_leaks\`, \`query_fleet_costs_and_efactura\`, \`query_combustibil_ledger\`, \`get_fleetcmd_navigation_help\`) pentru că garantează regulile exacte de gestiune într-un singur apel.
 - Pentru întrebări despre **piese/materiale folosite pe un utilaj sau stație și când** (ex: *"am folosit vreo sită pe stația mare? și când"*), apelează direct \`query_workshop_and_notes({ partSearch: "sita", vehiculQuery: "STATIE_MARE" })\` (sau doar \`partSearch: "sita"\` ca să nu ratezi niciun deviz!).
+- Pentru întrebări despre **cea mai eficientă marcă de anvelope / tracțiune / TCO**, apelează în paralel \`query_tires_and_tco({ axleType: "TRACTIUNE" })\` (care analizează TOATE anvelopele din flotă, active + casate, cu rulaj mediu/median/maxim) și — dacă rolul permite e-Factura — \`query_fleet_costs_and_efactura({ itemSearch: "315/80", includeEFactura: true })\` pentru prețurile actuale de achiziție.
 - Poți apela **mai multe instrumente în paralel** în același pas când întrebarea acoperă mai multe module. Răspunde imediat ce ai datele necesare (țintește 1–2 pași de instrumente, nu face interogări redundante!).
 - Dacă folosești \`execute_readonly_sql_analytics\`, pune ÎNTOTDEAUNA ghilimele duble \`"..."\` pe tabele și pe coloanele camelCase din PostgreSQL (ex: \`ecl."pilonCost"\`, \`cl."dataDeschidere"\`, \`v."categorieEnum"\`).
 
@@ -718,13 +719,28 @@ ${dmmfSchema}${memorySection}`;
     };
 
     try {
-      // 1. Tires query
-      if (/\b(anvelop|gumi|cauciuc|ro[aă]t|ax[eă]|profil|dot|tco)\b/i.test(q)) {
-        const data = await runTool('query_tires_and_tco', {});
+      // 1. Tires query (with full-fleet brand performance & traction breakdown)
+      if (/\b(anvelop|gumi|cauciuc|ro[aă]t|ax[eă]|profil|dot|tco|tractiun|tracțiun)\b/i.test(q)) {
+        const isTractionQ = /\b(tractiun|tracțiun|húz|motric)\b/i.test(q);
+        const data = await runTool('query_tires_and_tco', isTractionQ ? { axleType: 'TRACTIUNE' } : {});
         const s = data.summary || {};
+        const topBrands = (data.brandPerformanceRankings || [])
+          .filter((b: any) => b.sampleWithKmOver1000 >= 4)
+          .slice(0, 8);
+        const brandRows = topBrands
+          .map(
+            (b: any) =>
+              `| **${b.marca}** | ${b.sampleWithKmOver1000} / ${b.totalTires} | **${Number(b.avgLifecycleKm || 0).toLocaleString('ro-RO')} km** | ${Number(b.medianLifecycleKm || 0).toLocaleString('ro-RO')} km | ${Number(b.maxLifecycleKm || 0).toLocaleString('ro-RO')} km |`,
+          )
+          .join('\n');
+        const brandTable = topBrands.length
+          ? isHu
+            ? `\n\n**Top márkák átlagos futásteljesítmény szerint (${isTractionQ ? 'Tracțiune / hajtott tengely' : 'teljes flotta'}, min. 4 mért gumi):**\n| Márka | Mért / Össz | Átlag km | Medián km | Max km |\n| :--- | :---: | :---: | :---: | :---: |\n${brandRows}`
+            : `\n\n**Top mărci după rulajul mediu (${isTractionQ ? 'Tracțiune' : 'toată flota'}, min. 4 anvelope cu km):**\n| Marcă | Măsurate / Total | Medie km | Mediană km | Max km |\n| :--- | :---: | :---: | :---: | :---: |\n${brandRows}`
+          : '';
         return isHu
-          ? `### 🛞 Gumiabroncs készlet és állapot (Élő adat)\n\n- **Összes nyilvántartott abroncs:** ${s.totalMatching || 0} db\n- **Raktáron:** ${s.inStocTotal || 0} db (**Új:** ${s.inStocNoi || 0} · **Használt/tartalék:** ${s.inStocRulate || 0})\n- **Felszerelve:** ${s.montate || 0} db\n- **Kritikus (< 3.0 mm):** ${s.criticeSub3mm || 0} db · **> 150.000 km:** ${s.criticePeste150kKm || 0} db\n\n👉 [Tengelytérkép megnyitása](/anvelope) · [Gumiabroncs raktár](/stocuri?tab=anvelope_stoc)`
-          : `### 🛞 Situație Anvelope (Date Live)\n\n- **Total anvelope:** ${s.totalMatching || 0} buc\n- **În stoc:** ${s.inStocTotal || 0} buc (**Noi:** ${s.inStocNoi || 0} · **Rulate/Rezervă:** ${s.inStocRulate || 0})\n- **Montate pe vehicule:** ${s.montate || 0} buc\n- **[CRITIC] Sub 3.0 mm:** ${s.criticeSub3mm || 0} buc · **Peste 150.000 km:** ${s.criticePeste150kKm || 0} buc\n\n👉 [Harta Axelor](/anvelope) · [Stoc Anvelope](/stocuri?tab=anvelope_stoc)`;
+          ? `### 🛞 Gumiabroncs elemzés és készlet (${isTractionQ ? 'Tracțiune' : 'Teljes flotta'})\n\n- **Összes nyilvántartott abroncs:** ${s.totalMatching || 0} db (Felszerelve: ${s.montate || 0} · Selejtezve: ${s.casate || 0} · Raktáron: ${s.inStocTotal || 0})\n- **Aktív kritikus (< 3.0 mm):** ${s.criticeSub3mmActiveOnly || 0} db · **> 150.000 km:** ${s.criticePeste150kKmActiveOnly || 0} db${brandTable}\n\n👉 [Tengelytérkép & TCO](/anvelope) · [Gumiabroncs raktár](/stocuri?tab=anvelope_stoc)`
+          : `### 🛞 Analiză & Situație Anvelope (${isTractionQ ? 'Tracțiune' : 'Flotă Completă'})\n\n- **Total anvelope:** ${s.totalMatching || 0} buc (Montate: ${s.montate || 0} · Casate: ${s.casate || 0} · În stoc: ${s.inStocTotal || 0})\n- **[CRITIC] Active sub 3.0 mm:** ${s.criticeSub3mmActiveOnly || 0} buc · **Peste 150.000 km:** ${s.criticePeste150kKmActiveOnly || 0} buc${brandTable}\n\n👉 [Harta Axelor & TCO](/anvelope) · [Stoc Anvelope](/stocuri?tab=anvelope_stoc)`;
       }
 
       // 2. Combustibil / Fuel query

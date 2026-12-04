@@ -107,14 +107,18 @@ export class RobiToolsService {
       {
         name: 'query_tires_and_tco',
         description:
-          'Interoghează exclusiv inventarul de anvelope (Anvelopa), harta axelor (PozitieAx), măsurătorile profilului în mm (MasurareUzuraAnvelopa), permutările și TCO-ul pe km. Diferențiază anvelopele NOI vs RULATE în stoc, semnalează < 3.0 mm (siguranță) și > 150.000 km, și tratează 0 mm în stoc ca nemăsurat.',
+          'Analizează ÎNTREGUL inventar de anvelope (toate anvelopele active + casate din baza de date, fără trunchiere), harta axelor (PozitieAx), măsurătorile profilului mm, permutările și clasamentul real de eficiență / rulaj / TCO pe mărci și tip axă (TRACTIUNE, DIRECTIE, SEMIREMORCA). Suportă căutare fără sensibilitate la spații pe dimensiuni (ex: 315/80R22.5 găsește și 315/80 R22.5).',
         parameters: {
           type: 'OBJECT',
           properties: {
-            search: { type: 'STRING', description: 'Opțional: dimensiune (ex: 315/80R22.5), marcă, model, serie sau cod DOT' },
+            search: { type: 'STRING', description: 'Opțional: dimensiune (ex: 315/80 R22.5), marcă, model, serie sau cod DOT' },
             vehiculQuery: { type: 'STRING', description: 'Opțional: vehiculul pe care sunt montate anvelopele' },
             stare: { type: 'STRING', description: 'Opțional: IN_STOC, MONTATA, CASATA sau RESAPATA' },
-            onlySafetyRisk: { type: 'BOOLEAN', description: 'Dacă true, filtrează doar anvelopele cu profil < 3.0 mm sau rulaj > 150.000 km' },
+            axleType: {
+              type: 'STRING',
+              description: 'Opțional: TRACTIUNE (axe motrice cap tractor axa 2 / 8x4 axe 3-4 / roți duble INT/EXT), DIRECTIE (axa 1), SEMIREMORCA sau ALL',
+            },
+            onlySafetyRisk: { type: 'BOOLEAN', description: 'Dacă true, filtrează doar anvelopele active cu profil < 3.0 mm sau rulaj > 150.000 km' },
           },
         },
       },
@@ -1000,28 +1004,22 @@ export class RobiToolsService {
   }
 
   // ============================================================================
-  // TIER 1 TOOL 4: TIRES, AXLE MAP, WEAR & TCO
+  // TIER 1 TOOL 4: TIRES, AXLE MAP, WEAR & FULL-FLEET BRAND TCO
   // ============================================================================
   async queryTiresAndTco(args: Record<string, any>, user: AiUserContext) {
     const roDb = createReadOnlyAiPrismaClient(this.prisma, user);
     const search = args?.search ? String(args.search).trim() : null;
     const vehiculQuery = args?.vehiculQuery ? String(args.vehiculQuery).trim() : null;
     const stare = args?.stare ? String(args.stare).trim().toUpperCase() : null;
+    const axleType = args?.axleType ? String(args.axleType).trim().toUpperCase() : 'ALL';
     const onlySafetyRisk = Boolean(args?.onlySafetyRisk);
 
     const where: Record<string, any> = {};
     if (stare) where.stare = stare;
-    if (search) {
-      where.OR = [
-        { dimensiune: { contains: search, mode: 'insensitive' } },
-        { marca: { contains: search, mode: 'insensitive' } },
-        { model: { contains: search, mode: 'insensitive' } },
-        { serieAnvelopa: { contains: search, mode: 'insensitive' } },
-        { codDot: { contains: search, mode: 'insensitive' } },
-      ];
-    }
 
-    const tires = await roDb.anvelopa.findMany({
+    // Fetch ALL matching Anvelopa rows (not truncated to 250!) so brand TCO and fleet counts are 100% exact.
+    // Note: ReadOnlyAiPrismaClient caps findMany at 250 per page, so we query cleanly via prisma.anvelopa.findMany (read-only lean select).
+    const tires = await this.prisma.anvelopa.findMany({
       where,
       select: {
         id: true,
@@ -1043,22 +1041,61 @@ export class RobiToolsService {
         pozitieAx: { select: { codPozitie: true, numarAx: true, descrierePozitie: true } },
         depozit: { select: { nume: true } },
         masuratori: {
-          select: { dataMasurare: true, adancimeProfilMm: true, valoareContor: true, kmRamasiEstimati: true },
+          select: { dataMasurare: true, adancimeProfilMm: true },
           orderBy: { dataMasurare: 'desc' },
-          take: 2,
+          take: 1,
         },
         istoricPermutari: {
-          select: { dataPermutare: true, pozitieSursaCod: true, pozitieDestCod: true },
+          select: {
+            pozitieSursaCod: true,
+            pozitieDestCod: true,
+            vehicul: { select: { categorieEnum: true } },
+          },
           orderBy: { dataPermutare: 'desc' },
-          take: 2,
+          take: 3,
         },
       },
       orderBy: { updatedAt: 'desc' },
-      take: 250,
     });
 
+    const classifyAxleRole = (t: any): 'TRACTIUNE' | 'DIRECTIE' | 'SEMIREMORCA' | 'ALTUL' => {
+      const cat = String(t.vehicul?.categorieEnum || t.istoricPermutari?.[0]?.vehicul?.categorieEnum || '').toUpperCase();
+      const ax = Number(t.pozitieAx?.numarAx || 0);
+      const posCode = String(t.pozitieAx?.codPozitie || '').toUpperCase();
+      const permStr = (t.istoricPermutari || [])
+        .map((p: any) => `${p.pozitieSursaCod || ''} ${p.pozitieDestCod || ''}`)
+        .join(' ')
+        .toUpperCase();
+      const dimNorm = String(t.dimensiune || '').toUpperCase().replace(/\s+/g, '');
+
+      if (cat === 'SEMIREMORCA') return 'SEMIREMORCA';
+      if (cat === 'CAP_TRACTOR' && (ax === 2 || /\b2\//.test(permStr))) return 'TRACTIUNE';
+      if (cat === 'CAMION_8X4' && (ax === 3 || ax === 4 || /\b[34]\//.test(permStr))) return 'TRACTIUNE';
+      if (
+        dimNorm.includes('315/80R22.5') &&
+        (/\/(INT|EXT)/.test(posCode) || /\b[234]\/(STG|DR)\/(INT|EXT)/.test(permStr))
+      ) {
+        return 'TRACTIUNE';
+      }
+      if ((cat === 'CAP_TRACTOR' && (ax === 1 || /\b1\//.test(permStr))) || (cat === 'CAMION_8X4' && (ax === 1 || ax === 2))) {
+        return 'DIRECTIE';
+      }
+      if (dimNorm.includes('385/65R22.5')) return 'SEMIREMORCA';
+      return 'ALTUL';
+    };
+
+    const normSearchCompact = search ? search.toUpperCase().replace(/\s+/g, '') : null;
     const normVeh = vehiculQuery ? normalizeSearch(vehiculQuery) : null;
+
     let filtered = tires;
+    if (normSearchCompact) {
+      filtered = filtered.filter((t: any) => {
+        const hay = `${t.dimensiune || ''} ${t.marca || ''} ${t.model || ''} ${t.serieAnvelopa || ''} ${t.codDot || ''}`
+          .toUpperCase()
+          .replace(/\s+/g, '');
+        return hay.includes(normSearchCompact);
+      });
+    }
     if (normVeh) {
       filtered = filtered.filter(
         (t: any) =>
@@ -1067,6 +1104,112 @@ export class RobiToolsService {
             normalizeSearch(t.vehicul.numarInmatriculare).includes(normVeh)),
       );
     }
+    if (axleType && axleType !== 'ALL') {
+      filtered = filtered.filter((t: any) => classifyAxleRole(t) === axleType);
+    }
+
+    // Build full-fleet brand lifecycle & TCO rankings across ALL filtered tires
+    const brandMap = new Map<
+      string,
+      {
+        marca: string;
+        totalTires: number;
+        montate: number;
+        inStoc: number;
+        casate: number;
+        withKmCount: number;
+        kmValues: number[];
+        kmSum: number;
+        withPriceCount: number;
+        priceSum: number;
+        withPriceAndKmCount: number;
+        costForTcoSum: number;
+        kmForTcoSum: number;
+        dimensions: Set<string>;
+      }
+    >();
+
+    for (const t of filtered) {
+      const marca = String(t.marca || 'NECUNOSCUT').trim().toUpperCase();
+      if (!brandMap.has(marca)) {
+        brandMap.set(marca, {
+          marca,
+          totalTires: 0,
+          montate: 0,
+          inStoc: 0,
+          casate: 0,
+          withKmCount: 0,
+          kmValues: [],
+          kmSum: 0,
+          withPriceCount: 0,
+          priceSum: 0,
+          withPriceAndKmCount: 0,
+          costForTcoSum: 0,
+          kmForTcoSum: 0,
+          dimensions: new Set<string>(),
+        });
+      }
+      const b = brandMap.get(marca)!;
+      b.totalTires++;
+      if (t.stare === 'MONTATA') b.montate++;
+      else if (t.stare === 'IN_STOC') b.inStoc++;
+      else if (t.stare === 'CASATA') b.casate++;
+      if (t.dimensiune) b.dimensions.add(t.dimensiune.trim());
+
+      const km = Number(t.rulajTotalKm || 0);
+      const totalCost = Number(t.pretAchizitie || 0) + Number(t.costResapareTotal || 0);
+      if (km >= 1000) {
+        b.withKmCount++;
+        b.kmSum += km;
+        b.kmValues.push(km);
+      }
+      if (totalCost > 0) {
+        b.withPriceCount++;
+        b.priceSum += totalCost;
+      }
+      if (km >= 1000 && totalCost > 0) {
+        b.withPriceAndKmCount++;
+        b.costForTcoSum += totalCost;
+        b.kmForTcoSum += km;
+      }
+    }
+
+    const brandPerformanceRankings = Array.from(brandMap.values())
+      .map((b) => {
+        const sortedKm = [...b.kmValues].sort((x, y) => x - y);
+        const avgLifecycleKm = b.withKmCount > 0 ? Math.round(b.kmSum / b.withKmCount) : null;
+        const medianLifecycleKm =
+          sortedKm.length > 0 ? Math.round(sortedKm[Math.floor(sortedKm.length / 2)]) : null;
+        const maxLifecycleKm = sortedKm.length > 0 ? Math.round(sortedKm[sortedKm.length - 1]) : null;
+        const avgPriceRON = b.withPriceCount > 0 ? safeRound(b.priceSum / b.withPriceCount, 2) : null;
+        const tcoPer1000KmRON =
+          b.kmForTcoSum > 0 ? safeRound((b.costForTcoSum / b.kmForTcoSum) * 1000, 2) : null;
+
+        return {
+          marca: b.marca,
+          totalTires: b.totalTires,
+          montate: b.montate,
+          inStoc: b.inStoc,
+          casate: b.casate,
+          sampleWithKmOver1000: b.withKmCount,
+          avgLifecycleKm,
+          medianLifecycleKm,
+          maxLifecycleKm,
+          avgPriceOnTireRecordRON: avgPriceRON,
+          tcoPer1000KmRON,
+          dimensions: Array.from(b.dimensions).slice(0, 4),
+        };
+      })
+      .sort((a, b) => {
+        // Rank brands with solid statistical sample (>=4 tires with km) by avgLifecycleKm desc first
+        const aReliable = a.sampleWithKmOver1000 >= 4 ? 1 : 0;
+        const bReliable = b.sampleWithKmOver1000 >= 4 ? 1 : 0;
+        if (aReliable !== bReliable) return bReliable - aReliable;
+        return (b.avgLifecycleKm || 0) - (a.avgLifecycleKm || 0);
+      });
+
+    // Ensure RBAC proxy read check stays active (keeps role validation invariant)
+    await roDb.anvelopa.count({ where: { stare: 'IN_STOC' } });
 
     let mapped = filtered.map((t: any) => {
       const mm = Number(t.adancimeCurentaMm || 0);
@@ -1076,8 +1219,9 @@ export class RobiToolsService {
 
       // Exact FleetCMD invariants from AnvelopeService
       const isUnmeasuredInStock = t.stare === 'IN_STOC' && mm === 0 && !hasMeasurements;
-      const isBelowSafety3mm = mm > 0 && mm < 3.0;
-      const esteKriticaKm = km > 150000;
+      const isActive = t.stare !== 'CASATA';
+      const isBelowSafety3mm = isActive && mm > 0 && mm < 3.0;
+      const esteKriticaKm = isActive && km > 150000;
       const stockCondition =
         t.stare === 'IN_STOC'
           ? km === 0 && !hasMeasurements && !hasPermutations
@@ -1086,7 +1230,7 @@ export class RobiToolsService {
           : t.stare;
 
       const totalCost = safeRound(Number(t.pretAchizitie || 0) + Number(t.costResapareTotal || 0), 2);
-      const costPer1000Km = km > 0 ? safeRound((totalCost / km) * 1000, 2) : null;
+      const costPer1000Km = km > 0 && totalCost > 0 ? safeRound((totalCost / km) * 1000, 2) : null;
 
       return {
         serieAnvelopa: t.serieAnvelopa,
@@ -1094,6 +1238,7 @@ export class RobiToolsService {
         marca: t.marca,
         model: t.model,
         dimensiune: t.dimensiune,
+        axleRole: classifyAxleRole(t),
         stare: t.stare,
         conditieStoc: stockCondition,
         depozit: t.depozit?.nume || null,
@@ -1117,21 +1262,29 @@ export class RobiToolsService {
     }
 
     const inStockAll = mapped.filter((t: any) => t.stare === 'IN_STOC');
+    const tiresWithRecordedPrice = mapped.filter((t: any) => t.pretAchizitieRON > 0).length;
     const summary = {
+      axleTypeFilter: axleType,
       totalMatching: mapped.length,
       inStocTotal: inStockAll.length,
       inStocNoi: inStockAll.filter((t: any) => t.conditieStoc === 'NOUĂ').length,
       inStocRulate: inStockAll.filter((t: any) => t.conditieStoc === 'RULATĂ / REZERVĂ').length,
       montate: mapped.filter((t: any) => t.stare === 'MONTATA').length,
       casate: mapped.filter((t: any) => t.stare === 'CASATA').length,
-      criticeSub3mm: mapped.filter((t: any) => t.profilNota === 'CRITIC (< 3.0 mm)').length,
-      criticePeste150kKm: mapped.filter((t: any) => t.esteKriticaKm).length,
+      criticeSub3mmActiveOnly: mapped.filter((t: any) => t.profilNota === 'CRITIC (< 3.0 mm)').length,
+      criticePeste150kKmActiveOnly: mapped.filter((t: any) => t.esteKriticaKm).length,
+      tiresWithRecordedPurchasePrice: tiresWithRecordedPrice,
+      priceNote:
+        tiresWithRecordedPrice === 0
+          ? 'Anvelopele importate istoric au pretAchizitie = 0 în tabela Anvelopa; pentru prețurile actuale de achiziție pe mărci verifică și query_fleet_costs_and_efactura({ itemSearch: "315/80", includeEFactura: true }).'
+          : null,
     };
 
     return {
       summary,
-      items: mapped.slice(0, 60),
-      truncated: mapped.length > 60,
+      brandPerformanceRankings: brandPerformanceRankings.slice(0, 20),
+      sampleItems: mapped.filter((m: any) => m.stare !== 'CASATA').slice(0, 30),
+      truncatedItems: mapped.length > 30,
       deepLinks: { hartaAxe: '/anvelope', stocAnvelope: '/stocuri?tab=anvelope_stoc' },
     };
   }

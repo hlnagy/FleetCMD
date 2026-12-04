@@ -8,9 +8,10 @@ import {
 } from './llm-provider.interface';
 
 const DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
-const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash';
-const DEFAULT_TERTIARY_MODEL = 'gemini-3.6-flash';
+const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const DEFAULT_TERTIARY_MODEL = 'gemini-3.5-flash';
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000; // 10 min skip when a model hits 429 RESOURCE_EXHAUSTED
+const TRANSIENT_503_COOLDOWN_MS = 30 * 1000; // 30 sec short backoff on temporary 503 high-demand spikes
 
 function mapSchemaTypeToSdk(schema: any): any {
   if (!schema || typeof schema !== 'object') return schema;
@@ -220,8 +221,9 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
     const candidates = this.getModelCandidates();
     let lastError: any = null;
 
-    // Try at most 2 healthy models (primary + single fast fallback) so Vercel 60s budget is never blown
-    for (let i = 0; i < Math.min(2, candidates.length); i++) {
+    // Try up to 3 healthy models (fast lite primary -> independent lite secondary -> flash tertiary)
+    const maxAttempts = Math.min(3, candidates.length);
+    for (let i = 0; i < maxAttempts; i++) {
       const model = candidates[i];
       const isFallback = model !== this.getPrimaryModel();
       try {
@@ -231,13 +233,15 @@ export class GeminiProviderAdapter implements LlmProviderAdapter {
         const msg = String(err?.message || err || '');
         if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('NOT_FOUND')) {
           this.modelCooldownUntil.set(model, Date.now() + QUOTA_COOLDOWN_MS);
+        } else if (msg.includes('503') || msg.includes('UNAVAILABLE')) {
+          this.modelCooldownUntil.set(model, Date.now() + TRANSIENT_503_COOLDOWN_MS);
         }
         if (params.signal?.aborted) {
           throw err;
         }
-        if (i + 1 < Math.min(2, candidates.length)) {
+        if (i + 1 < maxAttempts) {
           console.warn(
-            `[Robi AI] Model ${model} failed (${msg.slice(0, 140)}); retrying once with ${candidates[i + 1]}`,
+            `[Robi AI] Model ${model} failed (${msg.slice(0, 140)}); failing over to ${candidates[i + 1]}`,
           );
         }
       }
