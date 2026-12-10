@@ -21,6 +21,7 @@ interface SearchableComboboxProps {
   placeholder?: string;
   emptyText?: string;
   pinnedFilterLabel?: string;
+  defaultOnlyPinned?: boolean;
   required?: boolean;
   dropUp?: boolean;
   className?: string;
@@ -52,6 +53,7 @@ export default function SearchableCombobox({
   placeholder = 'Caută sau selectează...',
   emptyText = 'Niciun rezultat găsit.',
   pinnedFilterLabel,
+  defaultOnlyPinned = false,
   required = false,
   dropUp = false,
   className = '',
@@ -63,7 +65,7 @@ export default function SearchableCombobox({
 
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [onlyPinned, setOnlyPinned] = useState(false);
+  const [onlyPinned, setOnlyPinned] = useState(defaultOnlyPinned);
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [mounted, setMounted] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{
@@ -127,7 +129,7 @@ export default function SearchableCombobox({
   );
 
   const filteredOptions = useMemo(() => {
-    const base = onlyPinned ? options.filter((o) => o.pinned) : options;
+    const base = onlyPinned && pinnedCount > 0 ? options.filter((o) => o.pinned) : options;
     const rawQuery = normalizeForSearch(query);
     if (!rawQuery) return base;
 
@@ -331,7 +333,7 @@ export default function SearchableCombobox({
             left: popoverPos.left,
             width: popoverPos.width,
           }}
-          className="z-[9999] bg-white border border-sapphire-300 rounded-xl shadow-2xl overflow-hidden"
+          className="z-[10200] bg-white border border-sapphire-300 rounded-xl shadow-2xl overflow-hidden"
         >
           {/* Quick filter bar */}
           <div className="px-2.5 py-1.5 bg-morning-100 border-b border-morning-200 flex items-center justify-between gap-2 text-[10px]">

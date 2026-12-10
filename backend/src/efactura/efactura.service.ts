@@ -3220,9 +3220,25 @@ export class EFacturaService implements OnModuleInit {
           }
           if (!articol) throw new NotFoundException('Articolul selectat din depozit nu există.');
 
-          if (articol.stocCurent < qtyReturn - 0.0001) {
+          // Verificăm inclusiv rezervările din comenzile de lucru deschise (IN_LUCRU / DEVALIDAT)
+          const reservedRows = await tx.elementComandaLucru.findMany({
+            where: {
+              pilonCost: 'PIESA_STOC',
+              articolStocId: articol.id,
+              comandaLucru: { stare: { in: ['IN_LUCRU', 'DEVALIDAT'] } },
+            },
+            select: { cantitate: true },
+          });
+          const reservedQty = Number(
+            reservedRows.reduce((s, r) => s + Number(r.cantitate || 0), 0).toFixed(4),
+          );
+          const availableQty = Math.max(0, Number((articol.stocCurent - reservedQty).toFixed(4)));
+
+          if (availableQty < qtyReturn - 0.0001) {
             throw new BadRequestException(
-              `Stoc insuficient în depozit pentru "${articol.denumire}" (disponibil: ${articol.stocCurent} ${articol.unitateMasura}, retur cerut: ${qtyReturn}).`,
+              reservedQty > 0
+                ? `Stoc disponibil insuficient pentru returul "${articol.denumire}" (fizic: ${articol.stocCurent} ${articol.unitateMasura}, rezervat în devize deschise: ${reservedQty} ${articol.unitateMasura}, disponibil: ${availableQty} ${articol.unitateMasura}, retur cerut: ${qtyReturn}).`
+                : `Stoc insuficient în depozit pentru "${articol.denumire}" (disponibil: ${articol.stocCurent} ${articol.unitateMasura}, retur cerut: ${qtyReturn}).`,
             );
           }
 

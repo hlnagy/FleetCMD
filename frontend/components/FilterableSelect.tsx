@@ -485,7 +485,7 @@ export default function FilterableSelect({
               left: popoverStyle.left,
               width: popoverStyle.width,
             }}
-            className="z-[9999] bg-white border border-sapphire-300 rounded-xl shadow-2xl overflow-hidden flex flex-col"
+            className="z-[10200] bg-white border border-sapphire-300 rounded-xl shadow-2xl overflow-hidden flex flex-col"
           >
             {showSearch && (
               <div className="p-2 bg-morning-100 border-b border-morning-200 space-y-1.5">

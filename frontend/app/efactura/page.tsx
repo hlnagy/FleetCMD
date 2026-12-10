@@ -1900,15 +1900,28 @@ function EFacturaContent() {
   }, [vehiculeFlota, comenziDeschiseFlota]);
 
   const stocComboboxOptions: ComboboxOption[] = useMemo(() => {
-    return stocuriFlota.map((s: any) => ({
-      value: s.id,
-      label: s.denumire || 'Articol',
-      sublabel: `Cod: ${s.codArticol || s.codPiesa || '-'} • Preț: ${Number(s.pretUnitar || 0).toFixed(2)} RON`,
-      badge: `Stoc: ${s.stocCurent} ${s.unitateMasura || 'buc'}`,
-      badgeTone: Number(s.stocCurent || 0) > 0 ? 'emerald' : 'slate',
-      pinned: Number(s.stocCurent || 0) > 0,
-      keywords: `${s.denumire || ''} ${s.codArticol || ''} ${s.codPiesa || ''} ${s.categorie || ''}`,
-    }));
+    const sorted = [...stocuriFlota].sort((a: any, b: any) => {
+      const aHas = Number(a.stocCurent || 0) > 0 ? 0 : 1;
+      const bHas = Number(b.stocCurent || 0) > 0 ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+      return String(a.denumire || '').localeCompare(String(b.denumire || ''), 'ro-RO', { numeric: true });
+    });
+    return sorted.map((s: any) => {
+      const stoc = Number(s.stocCurent || 0);
+      const rezervat = Number(s.stocRezervat || 0);
+      const disp = s.stocDisponibil !== undefined ? Number(s.stocDisponibil) : Math.max(0, stoc - rezervat);
+      const depNume = s.depozit?.nume || 'Depozit Central';
+      const um = s.unitateMasura || 'buc';
+      return {
+        value: s.id,
+        label: s.denumire || 'Articol',
+        sublabel: `${depNume} • Cod: ${s.codArticol || s.codPiesa || '-'} • Preț: ${Number(s.pretUnitar || 0).toFixed(2)} RON`,
+        badge: rezervat > 0 ? `Disp: ${disp}/${stoc} ${um}` : `Stoc: ${stoc} ${um}`,
+        badgeTone: disp > 0 ? 'emerald' : stoc > 0 ? 'amber' : 'slate',
+        pinned: stoc > 0,
+        keywords: `${s.denumire || ''} ${s.codArticol || ''} ${s.codPiesa || ''} ${s.categorie || ''} ${depNume}`,
+      };
+    });
   }, [stocuriFlota]);
 
   const handleSelectVehiculDirect = (vId: string) => {
@@ -6824,12 +6837,79 @@ function EFacturaContent() {
                       options={stocComboboxOptions}
                       value={reducereArticolStocId}
                       onChange={setReducereArticolStocId}
-                      placeholder="Caută după nume sau cod piesă..."
+                      placeholder="Caută după nume, cod sau depozit..."
                       emptyText="Niciun articol găsit în stoc."
                       pinnedFilterLabel="În stoc (>0)"
+                      defaultOnlyPinned
                       dropUp
                     />
                   </div>
+
+                  {/* Previzualizare clară a efectului asupra piesei selectate */}
+                  {(() => {
+                    const selArt = stocuriFlota.find((s: any) => s.id === reducereArticolStocId);
+                    if (!selArt) return null;
+                    const absVal = Math.abs(getSignedLineValHelper(reducereModalItem));
+                    const stocFizic = Number(selArt.stocCurent || 0);
+                    const rezervat = Number(selArt.stocRezervat || 0);
+                    const disp = selArt.stocDisponibil !== undefined ? Number(selArt.stocDisponibil) : Math.max(0, stocFizic - rezervat);
+                    const pretCur = Number(selArt.pretUnitar || 0);
+                    const um = selArt.unitateMasura || 'buc';
+                    const depNume = selArt.depozit?.nume || 'Depozit Central';
+                    const unitRed = stocFizic > 0 ? absVal / stocFizic : 0;
+                    const newPret = Math.max(0, pretCur - unitRed);
+                    const retQty = Number(reducereCantitateRetur || 0);
+                    const afterRetStock = Math.max(0, Number((stocFizic - retQty).toFixed(2)));
+                    const exceedsDisp = reducereStocMode === 'RETUR_FIZIC' && retQty > disp + 0.0001;
+
+                    return (
+                      <div
+                        className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                          exceedsDisp
+                            ? 'bg-red-50 border-red-300 text-red-900 dark:bg-red-950/40 dark:border-red-700/60 dark:text-red-200'
+                            : 'bg-white/90 border-emerald-200 text-sapphire-900 dark:bg-slate-900/80 dark:border-emerald-700/50 dark:text-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="truncate">
+                            {selArt.denumire} <span className="opacity-70 font-mono">({depNume})</span>
+                          </span>
+                          <span className="font-mono shrink-0">
+                            {rezervat > 0 ? `Disp. ${disp}/${stocFizic} ${um}` : `Stoc: ${stocFizic} ${um}`}
+                          </span>
+                        </div>
+                        {reducereStocMode === 'AJUSTARE_VALOARE' ? (
+                          <div className="text-[10.5px] opacity-90">
+                            {stocFizic > 0 ? (
+                              <>
+                                Stocul rămâne <b>{stocFizic} {um}</b> • Preț unitar estimat:{' '}
+                                <span className="font-mono font-bold">{pretCur.toFixed(2)} → {newPret.toFixed(2)} RON</span>{' '}
+                                <span className="opacity-75">(-{unitRed.toFixed(2)} RON/{um}, aplicat pe loturile FIFO rămase)</span>
+                              </>
+                            ) : (
+                              <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                                Articolul are stoc 0 în depozit — alege o piesă cu stoc &gt; 0 sau opțiunea 1 / 3.
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-[10.5px] opacity-90">
+                            {exceedsDisp ? (
+                              <span className="font-bold">
+                                Stoc disponibil insuficient pentru retur ({disp} {um} disponibil{rezervat > 0 ? `, ${rezervat} ${um} rezervat în devize deschise` : ''})!
+                              </span>
+                            ) : (
+                              <>
+                                Stocul fizic scade:{' '}
+                                <span className="font-mono font-bold">{stocFizic} → {afterRetStock} {um}</span>{' '}
+                                <span className="opacity-75">(-{retQty} {um} retur, scăzut prioritar din loturile FIFO ale furnizorului)</span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
