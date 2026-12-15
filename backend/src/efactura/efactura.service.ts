@@ -224,7 +224,12 @@ export class EFacturaService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
 
   async onModuleInit() {
-    // La pornire, verificăm și corectăm automat starea oricăror facturi rămase desincronizate
+    // Pe medii serverless (Vercel / Lambda) NU rulăm scanări full-table la cold start
+    // pentru a nu bloca pool-ul de conexiuni Prisma și timpul de inițializare.
+    if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      return;
+    }
+    // La pornire locală/VPS, verificăm și corectăm automat starea oricăror facturi rămase desincronizate
     this.recalculeazaToateFacturile().catch((err) => {
       this.logger.error('Eroare recalculeazaToateFacturile la onModuleInit: ' + err?.message);
     });
@@ -232,8 +237,17 @@ export class EFacturaService implements OnModuleInit {
 
   async recalculeazaToateFacturile() {
     try {
+      // Selectăm STRICT coloanele necesare (fără xmlRawContent — evită transferul a ~30MB la fiecare pornire!)
       const facturi = await this.prisma.eFacturaFactura.findMany({
-        include: { articole: true },
+        select: {
+          id: true,
+          stare: true,
+          articole: {
+            select: {
+              stare: true,
+            },
+          },
+        },
       });
       let updatedCount = 0;
       for (const f of facturi) {
@@ -614,17 +628,46 @@ export class EFacturaService implements OnModuleInit {
         }
       }
 
+      const runDbWithPoolRetry = async <T>(op: () => Promise<T>, label: string): Promise<T> => {
+        let lastErr: any;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            return await op();
+          } catch (err: any) {
+            lastErr = err;
+            const msg = String(err?.message || '');
+            const isPoolTransient =
+              err?.code === 'P2024' ||
+              /connection pool|timed out fetching a new connection|can't reach database/i.test(msg);
+            if (!isPoolTransient || attempt >= 3) throw err;
+            this.logger.warn(
+              `Pool Prisma ocupat la ${label} (încercare ${attempt}/3). Reîncercare peste ${attempt * 2}s...`,
+            );
+            await new Promise((r) => setTimeout(r, attempt * 2000));
+          }
+        }
+        throw lastErr;
+      };
+
       // Preîncărcăm toate ID-urile existente în DB pentru verificare O(1) instantanee
-      const existingDbFacturi = await this.prisma.eFacturaFactura.findMany({
-        select: { idDescarcare: true },
-      });
+      const existingDbFacturi = await runDbWithPoolRetry(
+        () =>
+          this.prisma.eFacturaFactura.findMany({
+            select: { idDescarcare: true },
+          }),
+        'eFacturaFactura.findMany(idDescarcare)',
+      );
       const existingIdSet = new Set(existingDbFacturi.map((f) => String(f.idDescarcare)));
 
       // Preîncărcăm furnizorii excluși automat (telecom, utilități, catering/protocol etc.)
-      const activeExclusi = await this.prisma.eFacturaFurnizorExclus.findMany({
-        where: { activ: true },
-        select: { cif: true },
-      });
+      const activeExclusi = await runDbWithPoolRetry(
+        () =>
+          this.prisma.eFacturaFurnizorExclus.findMany({
+            where: { activ: true },
+            select: { cif: true },
+          }),
+        'eFacturaFurnizorExclus.findMany',
+      );
       const furnizoriExclusiSet = new Set(activeExclusi.map((f) => f.cif));
 
       // Sortăm descrescător după data_creare: facturile cele mai recente (azi, ieri) se descarcă primele!
@@ -749,8 +792,14 @@ export class EFacturaService implements OnModuleInit {
       });
       this.logger.log(`Sincronizare finalizată: ${this.syncStatus.downloaded} facturi noi, ${this.syncStatus.duplicates} duplicate.`);
     } catch (err: any) {
-      this.syncStatus.errorMessage = err?.message || 'Eroare sincronizare';
-      this.logger.error(`Eroare la sincronizarea de fundal: ${err?.message}`);
+      const rawMsg = String(err?.message || 'Eroare sincronizare');
+      if (err?.code === 'P2024' || /connection pool|timed out fetching a new connection/i.test(rawMsg)) {
+        this.syncStatus.errorMessage =
+          'Baza de date a fost temporar supraîncărcată (timeout conexiune). Încercați din nou peste câteva secunde.';
+      } else {
+        this.syncStatus.errorMessage = rawMsg;
+      }
+      this.logger.error(`Eroare la sincronizarea de fundal: ${rawMsg}`);
     } finally {
       this.syncStatus.inProgress = false;
       this.syncStatus.endTime = new Date();
@@ -1021,10 +1070,12 @@ export class EFacturaService implements OnModuleInit {
 
           const idDescarcare = `UPLOAD-${cleanNumar}-${cleanCif}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-          // 1. Verificare dacă factura există deja după idDescarcare
-          let exist = await this.prisma.eFacturaFactura.findUnique({
-            where: { idDescarcare },
-          });
+          // 1. Verificare dacă factura există deja după idDescarcare (fără a încărca xmlRawContent)
+          let exist: { id: string; cifVanzator: string | null } | null =
+            await this.prisma.eFacturaFactura.findUnique({
+              where: { idDescarcare },
+              select: { id: true, cifVanzator: true },
+            });
 
           // 2. Verificare dacă factura a fost deja importată după Număr Factură + CIF Vânzător (ex. din SPV sync sau alte încărcări)
           if (!exist && cleanNumar) {
@@ -1032,6 +1083,7 @@ export class EFacturaService implements OnModuleInit {
               where: {
                 numarFactura: cleanNumar,
               },
+              select: { id: true, cifVanzator: true },
             });
 
             exist = potentialDuplicates.find((p) => {
@@ -2133,7 +2185,12 @@ export class EFacturaService implements OnModuleInit {
 
     const factura = await this.prisma.eFacturaFactura.findUnique({
       where: { id: facturaId },
-      include: { articole: { orderBy: { numarLinie: 'asc' } } },
+      select: {
+        id: true,
+        numarFactura: true,
+        stare: true,
+        articole: { orderBy: { numarLinie: 'asc' } },
+      },
     });
     if (!factura) {
       throw new NotFoundException('Factura nu a fost găsită.');

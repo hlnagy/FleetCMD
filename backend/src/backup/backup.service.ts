@@ -36,6 +36,19 @@ export class BackupService implements OnModuleInit {
    */
   private async ensureBackupLogTable(): Promise<void> {
     if (this.tableEnsured) return;
+    try {
+      // Fast check (1 query, zero DDL locks) — avoids running 10 DDL + ACCESS EXCLUSIVE ALTER TABLE on every cold start
+      const existing = await this.prisma.$queryRaw<
+        Array<{ log_tbl: string | null; chunk_tbl: string | null }>
+      >`SELECT to_regclass('public."BackupLog"')::text AS log_tbl, to_regclass('public."BackupArchiveChunk"')::text AS chunk_tbl`;
+      if (existing?.[0]?.log_tbl && existing?.[0]?.chunk_tbl) {
+        this.tableEnsured = true;
+        return;
+      }
+    } catch {
+      // Fall through to DDL creation if regclass check is unsupported
+    }
+
     const statements = [
       `CREATE TABLE IF NOT EXISTS "BackupLog" (
         "id" TEXT NOT NULL,
@@ -162,36 +175,52 @@ export class BackupService implements OnModuleInit {
     await this.ensureBackupLogTable();
 
     try {
-      const [
-        vehicule,
-        documenteVehicul,
-        categoriiVehicul,
-        mecanici,
-        depozite,
-        articoleStoc,
-        anvelope,
-        comenziLucru,
-        efacturi,
-        utilizatori,
-        auditLogs,
-        versionRows,
-      ] = await Promise.all([
-        this.prisma.vehicul.count(),
-        this.prisma.documentVehicul.count(),
-        this.prisma.categorieVehicul.count(),
-        this.prisma.mecanic.count(),
-        this.prisma.depozit.count(),
-        this.prisma.articolStoc.count(),
-        this.prisma.anvelopa.count(),
-        this.prisma.comandaLucru.count(),
-        this.prisma.eFacturaFactura.count(),
-        this.prisma.user.count(),
-        this.prisma.auditLog.count(),
-        this.prisma.$queryRaw<Array<{ version: string }>>`SELECT version()`,
-      ]);
+      // 1 singură interogare SQL (1 slot în pool în loc de 12 conexiuni paralele simultane!)
+      const rows = await this.prisma.$queryRaw<
+        Array<{
+          vehicule: number;
+          documenteVehicul: number;
+          categoriiVehicul: number;
+          mecanici: number;
+          depozite: number;
+          articoleStoc: number;
+          anvelope: number;
+          comenziLucru: number;
+          efacturi: number;
+          utilizatori: number;
+          auditLogs: number;
+          pgVersion: string;
+        }>
+      >`
+        SELECT
+          (SELECT COUNT(*)::int FROM "Vehicul") AS "vehicule",
+          (SELECT COUNT(*)::int FROM "DocumentVehicul") AS "documenteVehicul",
+          (SELECT COUNT(*)::int FROM "CategorieVehicul") AS "categoriiVehicul",
+          (SELECT COUNT(*)::int FROM "Mecanic") AS "mecanici",
+          (SELECT COUNT(*)::int FROM "Depozit") AS "depozite",
+          (SELECT COUNT(*)::int FROM "ArticolStoc") AS "articoleStoc",
+          (SELECT COUNT(*)::int FROM "Anvelopa") AS "anvelope",
+          (SELECT COUNT(*)::int FROM "ComandaLucru") AS "comenziLucru",
+          (SELECT COUNT(*)::int FROM "EFacturaFactura") AS "efacturi",
+          (SELECT COUNT(*)::int FROM "User") AS "utilizatori",
+          (SELECT COUNT(*)::int FROM "AuditLog") AS "auditLogs",
+          version() AS "pgVersion"
+      `;
+      const r = rows?.[0];
+      const vehicule = Number(r?.vehicule || 0);
+      const documenteVehicul = Number(r?.documenteVehicul || 0);
+      const categoriiVehicul = Number(r?.categoriiVehicul || 0);
+      const mecanici = Number(r?.mecanici || 0);
+      const depozite = Number(r?.depozite || 0);
+      const articoleStoc = Number(r?.articoleStoc || 0);
+      const anvelope = Number(r?.anvelope || 0);
+      const comenziLucru = Number(r?.comenziLucru || 0);
+      const efacturi = Number(r?.efacturi || 0);
+      const utilizatori = Number(r?.utilizatori || 0);
+      const auditLogs = Number(r?.auditLogs || 0);
 
       const conn = parsePgConnectionUrl(process.env.DIRECT_URL || process.env.DATABASE_URL);
-      const rawPgVersion = versionRows?.[0]?.version || 'PostgreSQL';
+      const rawPgVersion = r?.pgVersion || 'PostgreSQL';
       const pgMatch = rawPgVersion.match(/PostgreSQL\s+[\d.]+/i);
       const engineLabel = pgMatch ? pgMatch[0] : 'PostgreSQL';
 
