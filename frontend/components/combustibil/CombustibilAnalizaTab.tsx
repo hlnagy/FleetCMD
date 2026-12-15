@@ -9,9 +9,11 @@ import { combustibilFetch, downloadCombustibilPdf, fmtNum } from './types';
 
 interface Props {
   gestiuneId: number;
+  lunaKey?: string;
+  isReadOnly?: boolean;
 }
 
-export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
+export default function CombustibilAnalizaTab({ gestiuneId, lunaKey, isReadOnly = false }: Props) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [startDate, setStartDate] = useState('');
@@ -34,6 +36,7 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
     setLoading(true);
     try {
       const qs = new URLSearchParams({ gestiuneId: String(gestiuneId) });
+      if (lunaKey) qs.set('luna', lunaKey);
       if (s) qs.set('start', s);
       if (e) qs.set('end', e);
       const res = await combustibilFetch(`/analiza?${qs.toString()}`);
@@ -49,7 +52,7 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
 
   useEffect(() => {
     loadData();
-  }, [gestiuneId]);
+  }, [gestiuneId, lunaKey]);
 
   const openMcModal = () => {
     if (!data) return;
@@ -67,7 +70,7 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
     try {
       await combustibilFetch('/analiza/productie', {
         method: 'POST',
-        body: JSON.stringify({ gestiuneId, ...mcForm }),
+        body: JSON.stringify({ gestiuneId, lunaKey, ...mcForm }),
       });
       setMcModalOpen(false);
       await loadData(startDate, endDate);
@@ -107,7 +110,7 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
   };
 
   const handleSelectBasis = async (basisKey: string) => {
-    if (!basisModalCat) return;
+    if (!basisModalCat || isReadOnly) return;
     try {
       await combustibilFetch('/analiza/baza-categorie', {
         method: 'POST',
@@ -129,7 +132,7 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
     try {
       await downloadCombustibilPdf(
         '/rapoarte/analiza-pdf',
-        { gestiuneId, startDate, endDate },
+        { gestiuneId, startDate, endDate, luna: lunaKey },
         'Raport_Analiza.pdf',
       );
     } catch (err: any) {
@@ -163,14 +166,16 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openVisModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-morning-100 hover:bg-morning-200 border border-morning-300 text-xs font-extrabold text-sapphire-900 cursor-pointer"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Vizibilitate</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={openVisModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-morning-100 hover:bg-morning-200 border border-morning-300 text-xs font-extrabold text-sapphire-900 cursor-pointer"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Vizibilitate</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={downloadingPdf}
@@ -180,14 +185,16 @@ export default function CombustibilAnalizaTab({ gestiuneId }: Props) {
             {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
             <span>Raport PDF</span>
           </button>
-          <button
-            type="button"
-            onClick={openMcModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 text-white text-xs font-extrabold shadow-sm cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Date Producție (MC)</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={openMcModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 text-white text-xs font-extrabold shadow-sm cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Date Producție (MC)</span>
+            </button>
+          )}
         </div>
       </div>
 

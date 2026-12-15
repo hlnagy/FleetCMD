@@ -24,10 +24,11 @@ interface ParcCategory {
 interface Props {
   categories: ParcCategory[];
   loading: boolean;
+  periodLabel?: string;
   onOpenAdminCategories: () => void;
 }
 
-export default function CombustibilParcAutoTab({ categories, loading, onOpenAdminCategories }: Props) {
+export default function CombustibilParcAutoTab({ categories, loading, periodLabel, onOpenAdminCategories }: Props) {
   const [selectedCatId, setSelectedCatId] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [fuelPrice, setFuelPrice] = useState<string>('');
@@ -80,9 +81,11 @@ export default function CombustibilParcAutoTab({ categories, loading, onOpenAdmi
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-black text-sapphire-900">Parc Auto — Monitorizare Consum pe Categorii</h3>
+          <h3 className="text-base font-black text-sapphire-900">
+            Parc Auto — Monitorizare Consum pe Categorii{periodLabel ? ` (${periodLabel})` : ''}
+          </h3>
           <p className="text-xs text-sage-600 font-medium">
-            Total combustibil consumat per categorie, calculator eficiență L/MC &amp; Cost/MC și istoric alimentări.
+            Total combustibil consumat per categorie (cu firma din momentul fiecărei alimentări), calculator eficiență L/MC &amp; Cost/MC.
           </p>
         </div>
         <button

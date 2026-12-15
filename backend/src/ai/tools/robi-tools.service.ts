@@ -40,6 +40,15 @@ const formatRoDate = (d?: Date | string | null): string | null => {
   return dt.toISOString().slice(0, 10);
 };
 
+const parseIsoDate = (raw?: string | null, endOfDay = false): Date | null => {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z` : s;
+  const dt = new Date(iso);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+};
+
 @Injectable()
 export class RobiToolsService {
   constructor(
@@ -177,15 +186,16 @@ export class RobiToolsService {
       {
         name: 'query_combustibil_ledger',
         description:
-          'Interoghează modulul Combustibil (motorină): stocuri cronologice pe bazine și firme (2 zecimale), capacitate rezervoare, alimentări pe vehicule CombustibilVehicul, detecție duplicate pompă (±0.05 L), alimentări nealocate și analiza de consum pe m³ carieră (CombustibilSetare).',
+          'Interoghează modulul Combustibil (motorină) pe perioade lunare (YYYY-MM): stocuri pe bazine și firme (2 zecimale) STRICT pentru luna activă curentă sau pentru o lună arhivată cerută explicit (parametrul luna), capacitate rezervoare, alimentări pe vehicule CombustibilVehicul (cu firma din momentul alimentării), detecție duplicate pompă (±0.05 L), alimentări nealocate și analiza de consum pe m³ carieră.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            gestiune: { type: 'STRING', description: 'Opțional: nume gestiune (ex: Budila, Ghidfalău)' },
+            gestiune: { type: 'STRING', description: 'Opțional: nume gestiune (ex: Budila, Covasna)' },
+            luna: { type: 'STRING', description: 'Opțional: luna dorită în format YYYY-MM (ex: 2026-11). Omis = automat luna activă curentă.' },
             companie: { type: 'STRING', description: 'Opțional: nume firmă (ex: TRANSGAT-SORT, VINATI, PETROIL-IMPEX)' },
             vehiculPlate: { type: 'STRING', description: 'Opțional: număr vehicul din modulul Combustibil' },
-            fromDate: { type: 'STRING', description: 'Opțional: YYYY-MM-DD' },
-            toDate: { type: 'STRING', description: 'Opțional: YYYY-MM-DD' },
+            fromDate: { type: 'STRING', description: 'Opțional: YYYY-MM-DD (pentru filtrarea tranzacțiilor vehiculului pe interval)' },
+            toDate: { type: 'STRING', description: 'Opțional: YYYY-MM-DD (pentru filtrarea tranzacțiilor vehiculului pe interval)' },
             includeAnalytics: { type: 'BOOLEAN', description: 'Dacă true, include analiza consumului pe m³ exploatat/vândut' },
           },
         },
@@ -2013,8 +2023,11 @@ export class RobiToolsService {
   async queryCombustibilLedger(args: Record<string, any>, user: AiUserContext) {
     const roDb = createReadOnlyAiPrismaClient(this.prisma, user);
     const gestiuneQuery = args?.gestiune ? String(args.gestiune).trim().toLowerCase() : null;
+    const requestedLuna = args?.luna ? String(args.luna).trim() : undefined;
     const companieQuery = args?.companie ? String(args.companie).trim().toLowerCase() : null;
     const vehiculPlate = args?.vehiculPlate ? String(args.vehiculPlate).trim() : null;
+    const fromDate = parseIsoDate(args?.fromDate);
+    const toDate = parseIsoDate(args?.toDate, true);
     const includeAnalytics = Boolean(args?.includeAnalytics);
 
     const gestiuni = await roDb.combustibilGestiune.findMany({
@@ -2036,10 +2049,16 @@ export class RobiToolsService {
 
     const results: any[] = [];
     for (const g of targetGestiuni.slice(0, 3)) {
+      const perioadeInfo = await this.combustibilService.listPerioade(g.id);
+      const hasRequestedLuna = requestedLuna
+        ? perioadeInfo.perioade.some((p: any) => p.lunaKey === requestedLuna)
+        : true;
+      const effectiveLuna = hasRequestedLuna ? requestedLuna : undefined;
+
       const [dashboard, stockDetails, analytics] = await Promise.all([
-        this.combustibilService.getDashboard(g.id),
-        this.combustibilService.getStockDetails(g.id),
-        includeAnalytics ? this.combustibilService.getAnaliza(g.id) : Promise.resolve(null),
+        this.combustibilService.getDashboard(g.id, effectiveLuna),
+        this.combustibilService.getStockDetails(g.id, effectiveLuna),
+        includeAnalytics ? this.combustibilService.getAnaliza(g.id, undefined, undefined, effectiveLuna) : Promise.resolve(null),
       ]);
 
       let companyStocks = (dashboard.stocks || []).map((s: any) => ({
@@ -2048,7 +2067,7 @@ export class RobiToolsService {
         intrariL: safeRound(s.refill, 2),
         consumTotalL: safeRound(s.consumed, 2),
         stocDisponibilL: safeRound(s.current, 2),
-        stocScazut: Boolean(s.isLow),
+        stocScazut: Boolean(s.isLowStock),
       }));
 
       if (companieQuery) {
@@ -2060,25 +2079,35 @@ export class RobiToolsService {
       let vehicleTransactions: any[] | null = null;
       if (vehiculPlate) {
         const normPlate = normalizeSearch(vehiculPlate);
+        const trWhere: any = { gestiuneId: g.id };
+        if (fromDate || toDate) {
+          trWhere.data = {};
+          if (fromDate) trWhere.data.gte = fromDate;
+          if (toDate) trWhere.data.lte = toDate;
+        } else if (dashboard.perioada?.lunaKey) {
+          trWhere.lunaKey = dashboard.perioada.lunaKey;
+        }
         const rawTrans = await roDb.combustibilTranzactie.findMany({
-          where: { gestiuneId: g.id },
+          where: trWhere,
           select: {
             id: true,
             data: true,
+            lunaKey: true,
             cantitate: true,
             odometruKm: true,
             vehicul: { select: { numarAuto: true, categorie: { select: { nume: true } } } },
             companie: { select: { nume: true } },
           },
           orderBy: { data: 'desc' },
-          take: 250,
+          take: 500,
         });
 
         const matchingTrans = rawTrans.filter(
           (t: any) => t.vehicul && normalizeSearch(t.vehicul.numarAuto).includes(normPlate),
         );
-        vehicleTransactions = matchingTrans.slice(0, 30).map((t: any) => ({
+        vehicleTransactions = matchingTrans.slice(0, 40).map((t: any) => ({
           data: formatRoDate(t.data),
+          lunaKey: t.lunaKey,
           numarAuto: t.vehicul?.numarAuto,
           categorie: t.vehicul?.categorie?.nume || null,
           companie: t.companie?.nume || 'Nealocat',
@@ -2104,6 +2133,20 @@ export class RobiToolsService {
 
       results.push({
         gestiune: g.nume,
+        perioada: dashboard.perioada
+          ? {
+              lunaKey: dashboard.perioada.lunaKey,
+              label: dashboard.perioada.label,
+              stare: dashboard.perioada.stare,
+              esteLunaActiva: dashboard.perioada.lunaKey === dashboard.activeLunaKey,
+            }
+          : null,
+        requestedLunaNotFound: requestedLuna && !hasRequestedLuna ? requestedLuna : null,
+        availableMonths: perioadeInfo.perioade.map((p: any) => ({
+          lunaKey: p.lunaKey,
+          stare: p.stare,
+          trCount: p.trCount,
+        })),
         capacitateTotalaL: safeRound(dashboard.tankCapacity, 2),
         stocTotalDisponibilL: safeRound(dashboard.totalStock, 2),
         spatiuLiberL: safeRound(dashboard.freeSpace, 2),
@@ -2128,13 +2171,16 @@ export class RobiToolsService {
               ghidfalauCategories: analytics.ghidfalauData,
             }
           : null,
-        deepLink: '/combustibil?view=panou',
+        deepLink:
+          dashboard.perioada?.lunaKey && dashboard.perioada.lunaKey !== dashboard.activeLunaKey
+            ? `/combustibil?view=panou&luna=${dashboard.perioada.lunaKey}`
+            : '/combustibil?view=panou',
       });
     }
 
     return {
       isolationNote:
-        'CombustibilVehicul este un tabel separat de Vehicul. Toate cantitățile de motorină sunt raportate cu 2 zecimale (L).',
+        'CombustibilVehicul este un tabel separat de Vehicul. Stocurile sunt strict izolate pe perioade lunare (YYYY-MM) — fără parametrul luna se raportează automat luna activă (DESCHISA). Toate cantitățile de motorină sunt raportate cu 2 zecimale (L).',
       gestiuni: results,
     };
   }

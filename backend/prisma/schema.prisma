@@ -927,6 +927,7 @@ model CombustibilGestiune {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  perioade        CombustibilPerioada[]
   companii        CombustibilCompanie[]
   categorii       CombustibilCategorieVehicul[]
   vehicule        CombustibilVehicul[]
@@ -934,6 +935,26 @@ model CombustibilGestiune {
   tranzactii      CombustibilTranzactie[]
   setari          CombustibilSetare[]
   istoricActiuni  CombustibilHistoryLog[]
+}
+
+model CombustibilPerioada {
+  id                  Int                 @id @default(autoincrement())
+  gestiuneId          Int
+  gestiune            CombustibilGestiune @relation(fields: [gestiuneId], references: [id], onDelete: Cascade)
+  an                  Int
+  luna                Int
+  lunaKey             String              // "YYYY-MM", ex: "2026-12"
+  stare               String              @default("DESCHISA") // "DESCHISA" | "INCHISA"
+  dataInchidere       DateTime?
+  inchisDe            String?
+  observatii          String?
+  analizaSnapshotJson String?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  @@unique([gestiuneId, lunaKey])
+  @@index([gestiuneId, stare])
+  @@index([gestiuneId, an, luna])
 }
 
 model CombustibilCompanie {
@@ -993,6 +1014,7 @@ model CombustibilOperatiuneStoc {
   tip         String   // "INITIAL" | "IN" | "OUT"
   cantitate   Float
   data        DateTime @default(now())
+  lunaKey     String   @default("") // "YYYY-MM", ex: "2026-12"
   descriere   String?
   companieId  Int?
   companie    CombustibilCompanie? @relation(fields: [companieId], references: [id], onDelete: SetNull)
@@ -1001,12 +1023,14 @@ model CombustibilOperatiuneStoc {
   createdAt   DateTime @default(now())
 
   @@index([gestiuneId, data])
+  @@index([gestiuneId, lunaKey, data])
   @@index([companieId])
 }
 
 model CombustibilTranzactie {
   id          Int      @id @default(autoincrement())
   data        DateTime
+  lunaKey     String   @default("") // "YYYY-MM", ex: "2026-12"
   vehiculId   Int?
   vehicul     CombustibilVehicul? @relation(fields: [vehiculId], references: [id], onDelete: Cascade)
   companieId  Int?
@@ -1017,8 +1041,9 @@ model CombustibilTranzactie {
   gestiune    CombustibilGestiune @relation(fields: [gestiuneId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())
 
-  @@unique([data, vehiculId, cantitate, gestiuneId])
   @@index([gestiuneId, data])
+  @@index([gestiuneId, lunaKey, data])
+  @@index([gestiuneId, lunaKey, companieId])
   @@index([companieId, data])
   @@index([vehiculId])
 }
@@ -1042,10 +1067,12 @@ model CombustibilHistoryLog {
   dataSnapshot      String
   preUpdateSnapshot String?
   isUndone          Boolean  @default(false)
+  lunaKey           String?
   gestiuneId        Int
   gestiune          CombustibilGestiune @relation(fields: [gestiuneId], references: [id], onDelete: Cascade)
   createdAt         DateTime @default(now())
 
   @@index([gestiuneId, isUndone, createdAt])
+  @@index([gestiuneId, lunaKey, isUndone, createdAt])
 }
 

@@ -3,22 +3,41 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Building2, Truck, Plus, Edit2, Trash2, AlertTriangle, Grid, Search,
-  X, Save, CheckCircle2, MapPin,
+  X, Save, CheckCircle2, MapPin, Calendar, Lock, Unlock, Eye, Info,
 } from 'lucide-react';
 import FilterableSelect from '@/components/FilterableSelect';
-import { CombustibilGestiune, combustibilFetch } from './types';
+import { CombustibilGestiune, CombustibilPerioadaSummary, combustibilFetch, fmtDateTimeRo, fmtNum } from './types';
 
 interface Props {
   gestiuneId: number;
   gestiuni: CombustibilGestiune[];
-  initialSubTab?: 'companii' | 'nealocate' | 'categorii' | 'gestiuni';
+  perioade?: CombustibilPerioadaSummary[];
+  activeLunaKey?: string | null;
+  selectedLunaKey?: string;
+  isAdmin?: boolean;
+  initialSubTab?: 'companii' | 'nealocate' | 'categorii' | 'gestiuni' | 'perioade';
+  onSelectLuna?: (lunaKey: string) => void;
+  onOpenCloseMonth?: (lunaKey?: string) => void;
+  onReopenMonth?: (lunaKey: string) => void;
   onRefreshAll: (switchToGestiuneId?: number) => void;
 }
 
-export default function CombustibilAdminTab({ gestiuneId, gestiuni, initialSubTab, onRefreshAll }: Props) {
+export default function CombustibilAdminTab({
+  gestiuneId,
+  gestiuni,
+  perioade = [],
+  activeLunaKey,
+  selectedLunaKey,
+  isAdmin = false,
+  initialSubTab,
+  onSelectLuna,
+  onOpenCloseMonth,
+  onReopenMonth,
+  onRefreshAll,
+}: Props) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [subTab, setSubTab] = useState<'companii' | 'nealocate' | 'categorii' | 'gestiuni'>(initialSubTab || 'companii');
+  const [subTab, setSubTab] = useState<'companii' | 'nealocate' | 'categorii' | 'gestiuni' | 'perioade'>(initialSubTab || 'companii');
   const [activeCompId, setActiveCompId] = useState<number | null>(null);
   const [vehSearch, setVehSearch] = useState('');
   const [busy, setBusy] = useState(false);
@@ -284,6 +303,7 @@ export default function CombustibilAdminTab({ gestiuneId, gestiuni, initialSubTa
             { id: 'companii', label: `Companii (${data.companies.length})`, icon: Building2 },
             { id: 'nealocate', label: `Nealocate (${data.unallocatedVehicles.length})`, icon: AlertTriangle, warn: data.unallocatedVehicles.length > 0 },
             { id: 'categorii', label: `Categorii & Utilaje (${data.categories.length})`, icon: Grid, badge: data.uncategorizedVehicles.length },
+            { id: 'perioade', label: `Perioade Lunare (${perioade.length})`, icon: Calendar },
             { id: 'gestiuni', label: `Gestiuni / Puncte de Lucru (${gestiuni.length})`, icon: MapPin },
           ].map((t) => {
             const Icon = t.icon;
@@ -341,6 +361,12 @@ export default function CombustibilAdminTab({ gestiuneId, gestiuni, initialSubTa
       {/* SUBTAB 1: COMPANII & VEHICULE ALOCATE */}
       {subTab === 'companii' && (
         <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-sapphire-50 dark:bg-slate-800/80 border border-sapphire-200 dark:border-slate-700 text-[11px] font-semibold text-sapphire-900 dark:text-slate-200 flex items-center gap-2">
+            <Info className="w-4 h-4 text-sapphire-600 dark:text-cyan-400 shrink-0" />
+            <span>
+              Mutarea unui vehicul de la o firmă la alta afectează <strong>exclusiv alimentările viitoare din luna activă</strong>; lunile închise păstrează automat firma istorică a fiecărei alimentări.
+            </span>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {data.companies.map((c: any) => {
               const active = activeCompany?.id === c.id;
@@ -759,6 +785,136 @@ export default function CombustibilAdminTab({ gestiuneId, gestiuni, initialSubTa
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* SUBTAB 5: PERIOADE LUNARE & ARHIVĂ */}
+      {subTab === 'perioade' && (
+        <div className="bg-white rounded-2xl border border-morning-200 shadow-xs overflow-hidden text-xs">
+          <div className="p-4 border-b border-morning-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="font-black text-sm text-sapphire-900">Perioade Lunare &amp; Arhivă Combustibil</h4>
+              <p className="text-[11px] text-sage-600 font-medium">
+                Fiecare lună are propriul stoc inițial, intrări și alimentări izolate. Închideți luna la final pentru a prelua automat stocurile finale.
+              </p>
+            </div>
+            {activeLunaKey && onOpenCloseMonth && (
+              <button
+                type="button"
+                onClick={() => onOpenCloseMonth(activeLunaKey)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-xs cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Închide Luna Activă</span>
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-morning-50 border-b border-morning-200 text-[10px] font-extrabold uppercase tracking-wider text-sage-700">
+                  <th className="p-3">Perioadă</th>
+                  <th className="p-3 text-center">Stare</th>
+                  <th className="p-3 text-right">Alimentări</th>
+                  <th className="p-3 text-right">Stoc Inițial</th>
+                  <th className="p-3 text-right">Intrat</th>
+                  <th className="p-3 text-right">Ieșit</th>
+                  <th className="p-3 text-right">Stoc Final</th>
+                  <th className="p-3 text-right">Acțiuni</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-morning-100">
+                {perioade.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="p-8 text-center text-sage-600 italic">
+                      Nu există perioade lunare înregistrate.
+                    </td>
+                  </tr>
+                ) : (
+                  perioade.map((p) => {
+                    const isCurrentSelected = p.lunaKey === selectedLunaKey;
+                    const isClosed = p.stare === 'INCHISA';
+                    return (
+                      <tr
+                        key={p.lunaKey}
+                        className={`transition ${isCurrentSelected ? 'bg-sapphire-50/60 dark:bg-slate-800/70' : 'hover:bg-morning-50'}`}
+                      >
+                        <td className="p-3 whitespace-nowrap">
+                          <div className="font-black text-sapphire-900">{p.label}</div>
+                          <div className="text-[10px] font-mono text-sage-600">
+                            {p.lunaKey}
+                            {p.dataInchidere ? ` • Închisă: ${fmtDateTimeRo(p.dataInchidere)}` : ''}
+                          </div>
+                        </td>
+                        <td className="p-3 text-center whitespace-nowrap">
+                          {isClosed ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black">
+                              <Lock className="w-3 h-3" />
+                              ÎNCHISĂ
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                              DESCHISĂ
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right font-mono font-bold text-slate-700">{p.trCount ?? 0}</td>
+                        <td className="p-3 text-right font-mono font-semibold text-sapphire-700">
+                          {fmtNum(p.stocInitial ?? 0, 2)} L
+                        </td>
+                        <td className="p-3 text-right font-mono font-semibold text-emerald-700">
+                          +{fmtNum(p.totalIntrat ?? 0, 2)} L
+                        </td>
+                        <td className="p-3 text-right font-mono font-semibold text-rose-700">
+                          -{fmtNum(p.totalIesit ?? 0, 2)} L
+                        </td>
+                        <td className="p-3 text-right font-mono font-black text-sapphire-900">
+                          {fmtNum(p.stocFinal ?? 0, 2)} L
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {onSelectLuna && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectLuna(p.lunaKey)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-morning-100 hover:bg-sapphire-100 text-sapphire-800 font-extrabold cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Deschide</span>
+                              </button>
+                            )}
+                            {!isClosed && onOpenCloseMonth && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCloseMonth(p.lunaKey)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Închide</span>
+                              </button>
+                            )}
+                            {isClosed && isAdmin && onReopenMonth && (
+                              <button
+                                type="button"
+                                onClick={() => onReopenMonth(p.lunaKey)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-extrabold cursor-pointer"
+                                title="Doar ADMIN — redeschide luna"
+                              >
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>Redeschide</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

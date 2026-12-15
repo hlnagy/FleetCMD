@@ -136,8 +136,9 @@ export const MODEL_POLICIES: ModelPolicy[] = [
     notes: 'Raw/encrypted database binary chunks; strictly excluded',
   },
 
-  // Combustibil (8)
+  // Combustibil (9)
   { prismaName: 'CombustibilGestiune', delegateName: 'combustibilGestiune', tier: 'ALL_AI_ROLES', blockedColumns: [] },
+  { prismaName: 'CombustibilPerioada', delegateName: 'combustibilPerioada', tier: 'ALL_AI_ROLES', blockedColumns: [] },
   { prismaName: 'CombustibilCompanie', delegateName: 'combustibilCompanie', tier: 'ALL_AI_ROLES', blockedColumns: [] },
   { prismaName: 'CombustibilCategorieVehicul', delegateName: 'combustibilCategorieVehicul', tier: 'ALL_AI_ROLES', blockedColumns: [] },
   { prismaName: 'CombustibilVehicul', delegateName: 'combustibilVehicul', tier: 'ALL_AI_ROLES', blockedColumns: [] },

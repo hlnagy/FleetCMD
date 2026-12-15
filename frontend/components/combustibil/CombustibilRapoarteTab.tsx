@@ -10,22 +10,30 @@ import {
   downloadCombustibilPdf,
   fmtDateTimeRo,
   fmtNum,
+  getMonthDateInputs,
 } from './types';
 
 interface Props {
   gestiune: CombustibilGestiune | null;
   companies: DashboardCompanyStock[];
   initialCompanyId?: number | null;
+  lunaKey?: string;
+  periodLabel?: string;
 }
 
-export default function CombustibilRapoarteTab({ gestiune, companies, initialCompanyId }: Props) {
-  const now = new Date();
-  const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01T00:00`;
-  const todayEnd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T23:59`;
+export default function CombustibilRapoarteTab({
+  gestiune,
+  companies,
+  initialCompanyId,
+  lunaKey,
+  periodLabel,
+}: Props) {
+  const initialBounds = getMonthDateInputs(lunaKey, true);
+  const fullMonthBounds = getMonthDateInputs(lunaKey, false);
 
   // Form 1: Anexă Bon de Consum
-  const [bonStart, setBonStart] = useState(monthStart);
-  const [bonEnd, setBonEnd] = useState(todayEnd);
+  const [bonStart, setBonStart] = useState(initialBounds.start);
+  const [bonEnd, setBonEnd] = useState(initialBounds.end);
   const [bonCompanyId, setBonCompanyId] = useState<string>(initialCompanyId ? String(initialCompanyId) : '');
   const [bonNumber, setBonNumber] = useState('');
   const [stats, setStats] = useState<{ totalLiters: number; count: number; lastStart?: string | null; lastEnd?: string | null }>({
@@ -35,11 +43,22 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
   const [loadingBon, setLoadingBon] = useState(false);
 
   // Form 2: Raport Lunar
-  const [lunarStart, setLunarStart] = useState(monthStart);
-  const [lunarEnd, setLunarEnd] = useState(todayEnd);
+  const [lunarStart, setLunarStart] = useState(fullMonthBounds.start);
+  const [lunarEnd, setLunarEnd] = useState(initialBounds.end);
   const [initialSeries, setInitialSeries] = useState('');
   const [finalSeries, setFinalSeries] = useState('');
   const [loadingLunar, setLoadingLunar] = useState(false);
+
+  // Automatically sync date boundaries whenever selected month (lunaKey) changes!
+  useEffect(() => {
+    if (!lunaKey) return;
+    const bounds = getMonthDateInputs(lunaKey, true);
+    const fullBounds = getMonthDateInputs(lunaKey, false);
+    setBonStart(bounds.start);
+    setBonEnd(bounds.end);
+    setLunarStart(fullBounds.start);
+    setLunarEnd(fullBounds.end);
+  }, [lunaKey]);
 
   useEffect(() => {
     if (initialCompanyId) setBonCompanyId(String(initialCompanyId));
@@ -54,6 +73,7 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
       start: bonStart,
       end: bonEnd,
     });
+    if (lunaKey) qs.set('luna', lunaKey);
     if (bonCompanyId) qs.set('companyId', bonCompanyId);
     combustibilFetch(`/rapoarte/stats?${qs.toString()}`)
       .then((res) => {
@@ -69,14 +89,15 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
     return () => {
       active = false;
     };
-  }, [gestiune?.id, bonCompanyId, bonStart, bonEnd]);
+  }, [gestiune?.id, bonCompanyId, bonStart, bonEnd, lunaKey]);
 
-  // When changing company, check saved last report dates
+  // When changing company, check saved last report dates (within the same open month)
   const handleCompanyChange = async (nextId: string) => {
     setBonCompanyId(nextId);
     if (!gestiune || !nextId) return;
     try {
-      const res = await combustibilFetch(`/rapoarte/stats?gestiuneId=${gestiune.id}&companyId=${nextId}`);
+      const lunaQs = lunaKey ? `&luna=${encodeURIComponent(lunaKey)}` : '';
+      const res = await combustibilFetch(`/rapoarte/stats?gestiuneId=${gestiune.id}&companyId=${nextId}${lunaQs}`);
       if (res.hasSavedDates && res.companyLastStart && res.companyLastEnd) {
         setBonStart(res.companyLastStart);
         setBonEnd(res.companyLastEnd);
@@ -97,6 +118,7 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
           endDate: bonEnd,
           companyId: bonCompanyId ? Number(bonCompanyId) : null,
           bonNumber,
+          luna: lunaKey,
         },
         'Bonuri_Consum.pdf',
       );
@@ -121,8 +143,9 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
           endDate: lunarEnd,
           initialSeries: parseFloat(initialSeries) || 0,
           finalSeries: parseFloat(finalSeries) || 0,
+          luna: lunaKey,
         },
-        'Raport_Lunar.pdf',
+        `Raport_Lunar_${lunaKey || 'Combustibil'}.pdf`,
       );
       alert(`Raport Lunar descărcat cu succes: ${filename}`);
     } catch (err: any) {
@@ -143,7 +166,7 @@ export default function CombustibilRapoarteTab({ gestiune, companies, initialCom
         <div className="px-5 py-4 bg-sapphire-600 text-white text-center">
           <div className="inline-flex items-center gap-2 font-black text-base">
             <FileText className="w-5 h-5" />
-            <span>Generare Anexă Bon de Consum</span>
+            <span>Generare Anexă Bon de Consum{periodLabel ? ` — ${periodLabel}` : ''}</span>
           </div>
         </div>
         <form onSubmit={handleGenerateBonuri} className="p-5 flex-1 flex flex-col justify-between space-y-4 text-xs">

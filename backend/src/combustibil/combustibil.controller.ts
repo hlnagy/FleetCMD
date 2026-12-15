@@ -47,16 +47,40 @@ export class CombustibilController {
     return this.service.updateTankCapacity(id, body);
   }
 
+  // --- PERIOADE LUNARE & INCHIDERE / REDESCHIDERE LUNA ---
+  @Get('perioade')
+  listPerioade(@Query('gestiuneId') gestiuneId?: string) {
+    return this.service.listPerioade(gestiuneId ? Number(gestiuneId) : undefined);
+  }
+
+  @Get('perioade/preview-inchidere')
+  previewCloseMonth(@Query('gestiuneId') gestiuneId?: string, @Query('luna') luna?: string) {
+    return this.service.previewCloseMonth(gestiuneId ? Number(gestiuneId) : undefined, luna);
+  }
+
+  @Post('perioade/inchide')
+  closeMonth(@Body() body: any, @Req() req: any) {
+    const actorName = req?.user?.nume || req?.user?.username || 'Operator';
+    return this.service.closeMonthAndOpenNext(body, actorName);
+  }
+
+  @Post('perioade/redeschide')
+  reopenMonth(@Body() body: { gestiuneId: number; lunaKey: string }, @Req() req: any) {
+    const actorRole = req?.user?.rol;
+    const actorName = req?.user?.nume || req?.user?.username || 'Admin';
+    return this.service.reopenMonth(body, actorRole, actorName);
+  }
+
   // --- DASHBOARD ---
   @Get('dashboard')
-  getDashboard(@Query('gestiuneId') gestiuneId?: string) {
-    return this.service.getDashboard(gestiuneId ? Number(gestiuneId) : undefined);
+  getDashboard(@Query('gestiuneId') gestiuneId?: string, @Query('luna') luna?: string) {
+    return this.service.getDashboard(gestiuneId ? Number(gestiuneId) : undefined, luna);
   }
 
   // --- STOC DETALIAT + OPERATIUNI + TRANZACTII + UNDO/REDO ---
   @Get('stoc')
-  getStockDetails(@Query('gestiuneId') gestiuneId?: string) {
-    return this.service.getStockDetails(gestiuneId ? Number(gestiuneId) : undefined);
+  getStockDetails(@Query('gestiuneId') gestiuneId?: string, @Query('luna') luna?: string) {
+    return this.service.getStockDetails(gestiuneId ? Number(gestiuneId) : undefined, luna);
   }
 
   @Post('stoc/operatiuni')
@@ -95,19 +119,19 @@ export class CombustibilController {
   }
 
   @Post('stoc/undo')
-  undo(@Body() body: { gestiuneId: number }) {
-    return this.service.undo(Number(body.gestiuneId));
+  undo(@Body() body: { gestiuneId: number; lunaKey?: string }) {
+    return this.service.undo(Number(body.gestiuneId), body.lunaKey);
   }
 
   @Post('stoc/redo')
-  redo(@Body() body: { gestiuneId: number }) {
-    return this.service.redo(Number(body.gestiuneId));
+  redo(@Body() body: { gestiuneId: number; lunaKey?: string }) {
+    return this.service.redo(Number(body.gestiuneId), body.lunaKey);
   }
 
   // --- PARC AUTO ---
   @Get('parc-auto')
-  getParcAuto(@Query('gestiuneId') gestiuneId?: string) {
-    return this.service.getParcAuto(gestiuneId ? Number(gestiuneId) : undefined);
+  getParcAuto(@Query('gestiuneId') gestiuneId?: string, @Query('luna') luna?: string) {
+    return this.service.getParcAuto(gestiuneId ? Number(gestiuneId) : undefined, luna);
   }
 
   // --- ANALIZA CONSUM & EFICIENTA ---
@@ -116,8 +140,9 @@ export class CombustibilController {
     @Query('gestiuneId') gestiuneId?: string,
     @Query('start') start?: string,
     @Query('end') end?: string,
+    @Query('luna') luna?: string,
   ) {
-    return this.service.getAnaliza(gestiuneId ? Number(gestiuneId) : undefined, start, end);
+    return this.service.getAnaliza(gestiuneId ? Number(gestiuneId) : undefined, start, end, luna);
   }
 
   @Post('analiza/productie')
@@ -137,10 +162,10 @@ export class CombustibilController {
 
   // --- IMPORT CSV ---
   @Post('import-csv')
-  importCsv(@Body() body: { gestiuneId: number; csvText: string; syncFleetKm?: boolean }, @Req() req: any) {
+  importCsv(@Body() body: { gestiuneId: number; csvText: string; syncFleetKm?: boolean; lunaKey?: string }, @Req() req: any) {
     const operator = req?.user?.nume || req?.user?.username || 'Import CSV Combustibil';
     const allowFleetKmSync = req?.user?.rol !== 'COMBUSTIBIL' && Boolean(body.syncFleetKm);
-    return this.service.importSelerCsv(Number(body.gestiuneId), body.csvText, allowFleetKmSync, operator);
+    return this.service.importSelerCsv(Number(body.gestiuneId), body.csvText, allowFleetKmSync, operator, body.lunaKey);
   }
 
   // --- RAPOARTE & PDF ---
@@ -150,12 +175,14 @@ export class CombustibilController {
     @Query('companyId') companyId?: string,
     @Query('start') start?: string,
     @Query('end') end?: string,
+    @Query('luna') luna?: string,
   ) {
     return this.service.getReportStats(
       gestiuneId ? Number(gestiuneId) : undefined,
       companyId ? Number(companyId) : undefined,
       start,
       end,
+      luna,
     );
   }
 
@@ -167,6 +194,7 @@ export class CombustibilController {
       endDate: body.endDate,
       companyId: body.companyId ? Number(body.companyId) : null,
       bonNumber: body.bonNumber,
+      luna: body.luna || body.lunaKey,
     });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -182,6 +210,7 @@ export class CombustibilController {
       endDate: body.endDate,
       initialSeries: Number(body.initialSeries || 0),
       finalSeries: Number(body.finalSeries || 0),
+      luna: body.luna || body.lunaKey,
     });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -195,6 +224,7 @@ export class CombustibilController {
       body.gestiuneId ? Number(body.gestiuneId) : undefined,
       body.startDate,
       body.endDate,
+      body.luna || body.lunaKey,
     );
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -264,8 +294,8 @@ export class CombustibilController {
   }
 
   @Get('backup/export')
-  exportBackup(@Query('gestiuneId') gestiuneId?: string) {
-    return this.service.exportGestiuneBackupJson(gestiuneId ? Number(gestiuneId) : undefined);
+  exportBackup(@Query('gestiuneId') gestiuneId?: string, @Query('luna') luna?: string) {
+    return this.service.exportGestiuneBackupJson(gestiuneId ? Number(gestiuneId) : undefined, luna);
   }
 
   @Post('backup/restore')

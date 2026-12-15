@@ -3,13 +3,17 @@
 import React, { useState, useRef } from 'react';
 import {
   UploadCloud, Download, CheckCircle2, AlertTriangle, Gauge, Trash2,
-  ArrowRightLeft, Loader2, FileSpreadsheet, RotateCcw, X,
+  ArrowRightLeft, Loader2, FileSpreadsheet, RotateCcw, X, Lock, ArrowLeft,
 } from 'lucide-react';
 import { CombustibilGestiune, combustibilFetch, fmtDateTimeRo, fmtNum } from './types';
 import { useAuth } from '@/lib/AuthContext';
 
 interface Props {
   gestiune: CombustibilGestiune | null;
+  lunaKey?: string;
+  periodLabel?: string;
+  isReadOnly?: boolean;
+  onGoToActiveMonth?: () => void;
   onImportDone: () => void;
 }
 
@@ -28,7 +32,14 @@ interface PendingRestoreBackup {
   };
 }
 
-export default function CombustibilImportTab({ gestiune, onImportDone }: Props) {
+export default function CombustibilImportTab({
+  gestiune,
+  lunaKey,
+  periodLabel,
+  isReadOnly = false,
+  onGoToActiveMonth,
+  onImportDone,
+}: Props) {
   const { isCombustibilOnly } = useAuth();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [syncFleetKm, setSyncFleetKm] = useState<boolean>(!isCombustibilOnly);
@@ -47,7 +58,7 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile) return;
+    if (!selectedFile || isReadOnly) return;
     setUploading(true);
     try {
       // Decode Latin-1 / ISO-8859-1 cleanly (exact match with Seler pump exports)
@@ -65,6 +76,7 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
           gestiuneId: gestiune.id,
           csvText: text,
           syncFleetKm: isCombustibilOnly ? false : syncFleetKm,
+          lunaKey,
         }),
       });
       setResult(res);
@@ -140,14 +152,16 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
     }
   };
 
-  const handleExportBackup = async () => {
+  const handleExportBackup = async (scope: 'all' | 'month' = 'all') => {
     try {
-      const json = await combustibilFetch(`/backup/export?gestiuneId=${gestiune.id}`);
+      const qs = scope === 'month' && lunaKey ? `&luna=${encodeURIComponent(lunaKey)}` : '&luna=all';
+      const json = await combustibilFetch(`/backup/export?gestiuneId=${gestiune.id}${qs}`);
       const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `FuelManager_${gestiune.nume}_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+      const suffix = scope === 'month' && lunaKey ? lunaKey : `Complet_${new Date().toISOString().slice(0, 10)}`;
+      a.download = `FuelManager_${gestiune.nume}_Backup_${suffix}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -224,14 +238,50 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Card 1: CSV Import (Seler) */}
         <div className="lg:col-span-7 bg-white rounded-2xl border border-morning-200 shadow-xs overflow-hidden">
-          <div className="px-5 py-3.5 bg-sapphire-600 text-white flex items-center gap-2">
-            <FileSpreadsheet className="w-4 h-4" />
-            <h4 className="font-black text-sm">Importare CSV Pompă (Seler) — {gestiune.nume}</h4>
+          <div className="px-5 py-3.5 bg-sapphire-600 text-white flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4" />
+              <h4 className="font-black text-sm">
+                Importare CSV Pompă (Seler) — {gestiune.nume}
+                {periodLabel ? ` • ${periodLabel}` : ''}
+              </h4>
+            </div>
+            {isReadOnly && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-black">
+                <Lock className="w-3 h-3" />
+                BLOCAT
+              </span>
+            )}
           </div>
-          <form onSubmit={handleUpload} className="p-5 space-y-4 text-xs">
-            <p className="text-sage-700 font-medium">
-              Încărcați fișierul CSV exportat din sistemul <strong>SelfService / Seler</strong>. Sistemul detectează automat separatorul, corectează formatarea cantităților ≥ 1.000 L, atribuie compania vehiculului și filtrează duplicatele.
-            </p>
+          {isReadOnly ? (
+            <div className="p-6 text-center space-y-4">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 flex items-center justify-center">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h5 className="text-sm font-black text-sapphire-900 dark:text-white">
+                  Importul CSV este blocat pentru lunile închise
+                </h5>
+                <p className="text-xs text-sage-600 dark:text-slate-400">
+                  Vizualizați arhiva istorică <strong>{periodLabel || lunaKey}</strong> (doar citire). Pentru a importa alimentări noi de la pompa Seler, comutați în luna activă.
+                </p>
+              </div>
+              {onGoToActiveMonth && (
+                <button
+                  type="button"
+                  onClick={onGoToActiveMonth}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 text-white text-xs font-extrabold shadow-sm cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Mergi la luna activă</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={handleUpload} className="p-5 space-y-4 text-xs">
+              <p className="text-sage-700 font-medium">
+                Încărcați fișierul CSV exportat din sistemul <strong>SelfService / Seler</strong>. Sistemul detectează automat separatorul, corectează formatarea cantităților ≥ 1.000 L, atribuie compania vehiculului și importă strict alimentările din <strong>{periodLabel || lunaKey}</strong>.
+              </p>
 
             <label className="block p-6 rounded-2xl border-2 border-dashed border-sapphire-300 bg-sapphire-50/50 hover:bg-sapphire-50 transition text-center cursor-pointer">
               <UploadCloud className="w-8 h-8 mx-auto text-sapphire-600 mb-2" />
@@ -271,15 +321,16 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
               </label>
             )}
 
-            <button
-              type="submit"
-              disabled={!selectedFile || uploading}
-              className="w-full py-2.5 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 disabled:opacity-50 text-white font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
-              <span>{uploading ? 'Se procesează fișierul...' : 'Upload & Procesare CSV'}</span>
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={!selectedFile || uploading}
+                className="w-full py-2.5 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 disabled:opacity-50 text-white font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                <span>{uploading ? 'Se procesează fișierul...' : 'Upload & Procesare CSV'}</span>
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Card 2: Backup Profil */}
@@ -300,12 +351,23 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
             <div className="space-y-2.5">
               <button
                 type="button"
-                onClick={handleExportBackup}
+                onClick={() => handleExportBackup('all')}
                 className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-500 text-white font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Descarcă Backup JSON ({gestiune.nume})</span>
+                <span>Descarcă Backup Complet ({gestiune.nume})</span>
               </button>
+
+              {lunaKey && (
+                <button
+                  type="button"
+                  onClick={() => handleExportBackup('month')}
+                  className="w-full py-2 rounded-xl bg-morning-100 hover:bg-morning-200 border border-morning-300 text-sapphire-900 font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descarcă JSON doar {periodLabel || lunaKey}</span>
+                </button>
+              )}
 
               <div className="pt-2.5 border-t border-morning-200 space-y-2">
                 <input
@@ -318,8 +380,8 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
                 <button
                   type="button"
                   onClick={() => restoreInputRef.current?.click()}
-                  disabled={restoring}
-                  className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                  disabled={restoring || isReadOnly}
+                  className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Restaurează din Backup JSON ({gestiune.nume})</span>
@@ -463,6 +525,11 @@ export default function CombustibilImportTab({ gestiune, onImportDone }: Props) 
                 {result.newVehicles?.length > 0 && (
                   <div className="text-xs text-emerald-800 dark:text-emerald-300 mt-0.5">
                     Vehicule noi detectate ({result.newVehicles.length}): {result.newVehicles.join(', ')}
+                  </div>
+                )}
+                {result.outOfPeriodCount > 0 && (
+                  <div className="text-xs font-bold text-amber-800 dark:text-amber-300 mt-1">
+                    ⚠ {result.outOfPeriodCount} rânduri din afara lunii active ({(result.outOfPeriodMonths || []).join(', ')}) au fost omise automat pentru protecția perioadelor.
                   </div>
                 )}
               </div>

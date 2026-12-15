@@ -1,11 +1,13 @@
 "use client";
 
-import React, { Suspense, useState, useEffect, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Fuel, LayoutDashboard, Layers, Truck, BarChart3, UploadCloud,
-  FileText, Settings, RefreshCw, MapPin, AlertTriangle,
+  FileText, Settings, RefreshCw, MapPin, AlertTriangle, Calendar,
+  Lock, ArrowLeft, Unlock, CheckCircle2,
 } from 'lucide-react';
+import { useAuth } from '@/lib/AuthContext';
 import CombustibilDashboardTab from '@/components/combustibil/CombustibilDashboardTab';
 import CombustibilStocTab from '@/components/combustibil/CombustibilStocTab';
 import CombustibilParcAutoTab from '@/components/combustibil/CombustibilParcAutoTab';
@@ -13,11 +15,15 @@ import CombustibilAnalizaTab from '@/components/combustibil/CombustibilAnalizaTa
 import CombustibilImportTab from '@/components/combustibil/CombustibilImportTab';
 import CombustibilRapoarteTab from '@/components/combustibil/CombustibilRapoarteTab';
 import CombustibilAdminTab from '@/components/combustibil/CombustibilAdminTab';
+import CloseMonthModal from '@/components/combustibil/CloseMonthModal';
 import {
   CombustibilDashboardData,
   CombustibilGestiune,
+  CombustibilPerioadaSummary,
+  CombustibilPerioadeResponse,
   CombustibilStocData,
   combustibilFetch,
+  fmtDateTimeRo,
   fmtNum,
 } from '@/components/combustibil/types';
 
@@ -29,13 +35,16 @@ const GESTIUNE_STORAGE_KEY = 'fleetcmd_combustibil_gestiune_id';
 function CombustibilPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user } = useAuth();
+  const isAdmin = String(user?.rol || '').toUpperCase() === 'ADMIN';
 
   const viewParam = searchParams.get('view') as TabKey | null;
+  const lunaParam = searchParams.get('luna');
   const [activeTab, setActiveTab] = useState<TabKey>(
     viewParam && VALID_VIEWS.includes(viewParam) ? viewParam : 'panou',
   );
 
-  // Sync URL ?view= changes (e.g. clicking TopNavigation dropdown items)
+  // Sync URL ?view= and ?luna= changes
   useEffect(() => {
     const v = searchParams.get('view') as TabKey | null;
     if (v && VALID_VIEWS.includes(v)) {
@@ -50,7 +59,17 @@ function CombustibilPageInner() {
   const [loadingInit, setLoadingInit] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Shared loaded datasets for active gestiune
+  // Monthly periods state
+  const [perioade, setPerioade] = useState<CombustibilPerioadaSummary[]>([]);
+  const [activeLunaKey, setActiveLunaKey] = useState<string | null>(null);
+  const [selectedLunaKey, setSelectedLunaKey] = useState<string | null>(
+    lunaParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(lunaParam) ? lunaParam : null,
+  );
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeSuccessMsg, setCloseSuccessMsg] = useState<string | null>(null);
+  const [reopening, setReopening] = useState(false);
+
+  // Shared loaded datasets for active gestiune + selected month
   const [dashboardData, setDashboardData] = useState<CombustibilDashboardData | null>(null);
   const [stocData, setStocData] = useState<CombustibilStocData | null>(null);
   const [parcData, setParcData] = useState<any[]>([]);
@@ -59,12 +78,24 @@ function CombustibilPageInner() {
   // Cross-tab handoff state
   const [activeStockCompanyId, setActiveStockCompanyId] = useState<number | -1 | null>(null);
   const [reportInitialCompanyId, setReportInitialCompanyId] = useState<number | null>(null);
-  const [adminInitialSubTab, setAdminInitialSubTab] = useState<'companii' | 'nealocate' | 'categorii' | 'gestiuni'>('companii');
+  const [adminInitialSubTab, setAdminInitialSubTab] = useState<'companii' | 'nealocate' | 'categorii' | 'gestiuni' | 'perioade'>('companii');
+
+  const updateUrl = useCallback(
+    (nextTab: TabKey, nextLuna: string | null, currentActiveLuna: string | null) => {
+      const qs = new URLSearchParams();
+      if (nextTab !== 'panou') qs.set('view', nextTab);
+      if (nextLuna && currentActiveLuna && nextLuna !== currentActiveLuna) {
+        qs.set('luna', nextLuna);
+      }
+      const query = qs.toString();
+      router.replace(query ? `/combustibil?${query}` : '/combustibil', { scroll: false });
+    },
+    [router],
+  );
 
   const switchTab = (next: TabKey) => {
     setActiveTab(next);
-    const qs = next === 'panou' ? '/combustibil' : `/combustibil?view=${next}`;
-    router.replace(qs, { scroll: false });
+    updateUrl(next, selectedLunaKey, activeLunaKey);
   };
 
   const loadGestiuni = useCallback(async (preferredId?: number): Promise<number | null> => {
@@ -99,14 +130,30 @@ function CombustibilPageInner() {
     }
   }, []);
 
-  const loadGestiuneData = useCallback(async (gId: number) => {
+  const loadPerioade = useCallback(
+    async (gId: number, preferredLuna?: string | null): Promise<{ resolvedLuna: string | null; activeKey: string | null }> => {
+      const res = await combustibilFetch<CombustibilPerioadeResponse>(`/perioade?gestiuneId=${gId}`);
+      const list = Array.isArray(res.perioade) ? res.perioade : [];
+      const activeKey = res.activeLunaKey || list[0]?.lunaKey || null;
+      setPerioade(list);
+      setActiveLunaKey(activeKey);
+
+      const candidate = preferredLuna && list.some((p) => p.lunaKey === preferredLuna) ? preferredLuna : activeKey;
+      setSelectedLunaKey(candidate);
+      return { resolvedLuna: candidate, activeKey };
+    },
+    [],
+  );
+
+  const loadMonthDatasets = useCallback(async (gId: number, lunaKey: string | null) => {
     setLoadingData(true);
     setErrorMsg(null);
     try {
+      const lunaQs = lunaKey ? `&luna=${encodeURIComponent(lunaKey)}` : '';
       const [dash, stoc, parc] = await Promise.all([
-        combustibilFetch<CombustibilDashboardData>(`/dashboard?gestiuneId=${gId}`),
-        combustibilFetch<CombustibilStocData>(`/stoc?gestiuneId=${gId}`),
-        combustibilFetch<any[]>(`/parc-auto?gestiuneId=${gId}`),
+        combustibilFetch<CombustibilDashboardData>(`/dashboard?gestiuneId=${gId}${lunaQs}`),
+        combustibilFetch<CombustibilStocData>(`/stoc?gestiuneId=${gId}${lunaQs}`),
+        combustibilFetch<any[]>(`/parc-auto?gestiuneId=${gId}${lunaQs}`),
       ]);
       setDashboardData(dash);
       setStocData(stoc);
@@ -122,28 +169,97 @@ function CombustibilPageInner() {
     loadGestiuni();
   }, [loadGestiuni]);
 
+  // Whenever gestiuneId changes, load its periods (respecting ?luna= on initial entry if valid, otherwise active month!)
   useEffect(() => {
-    if (gestiuneId !== null) {
-      setActiveStockCompanyId(null);
-      loadGestiuneData(gestiuneId);
-    }
-  }, [gestiuneId, loadGestiuneData]);
+    if (gestiuneId === null) return;
+    let active = true;
+    setActiveStockCompanyId(null);
+    const initialWantedLuna =
+      lunaParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(lunaParam) ? lunaParam : null;
+    loadPerioade(gestiuneId, initialWantedLuna)
+      .then(({ resolvedLuna }) => {
+        if (!active) return;
+        return loadMonthDatasets(gestiuneId, resolvedLuna);
+      })
+      .catch((err: any) => {
+        if (active) setErrorMsg(err?.message || 'Eroare la încărcarea perioadelor lunare.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [gestiuneId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSelectGestiune = (newId: number) => {
+    setCloseSuccessMsg(null);
+    setSelectedLunaKey(null);
     setGestiuneId(newId);
     if (typeof window !== 'undefined') {
       localStorage.setItem(GESTIUNE_STORAGE_KEY, String(newId));
     }
+    updateUrl(activeTab, null, null);
   };
 
-  const handleRefreshAll = async (switchToId?: number) => {
-    const resolvedId = await loadGestiuni(switchToId ?? gestiuneId ?? undefined);
+  const handleSelectLuna = async (nextLunaKey: string) => {
+    if (!gestiuneId || !nextLunaKey) return;
+    setCloseSuccessMsg(null);
+    setSelectedLunaKey(nextLunaKey);
+    updateUrl(activeTab, nextLunaKey, activeLunaKey);
+    await loadMonthDatasets(gestiuneId, nextLunaKey);
+  };
+
+  const handleGoToActiveMonth = async () => {
+    if (!activeLunaKey) return;
+    await handleSelectLuna(activeLunaKey);
+  };
+
+  const handleRefreshAll = async (switchToGestiuneId?: number, overrideLunaKey?: string | null) => {
+    const resolvedId = await loadGestiuni(switchToGestiuneId ?? gestiuneId ?? undefined);
     if (resolvedId !== null) {
-      await loadGestiuneData(resolvedId);
+      const targetLuna = overrideLunaKey !== undefined ? overrideLunaKey : selectedLunaKey;
+      const { resolvedLuna, activeKey } = await loadPerioade(resolvedId, targetLuna);
+      updateUrl(activeTab, resolvedLuna, activeKey);
+      await loadMonthDatasets(resolvedId, resolvedLuna);
+    }
+  };
+
+  const handleReopenMonth = async (targetLunaKey: string) => {
+    if (!gestiuneId || !isAdmin) return;
+    const pObj = perioade.find((p) => p.lunaKey === targetLunaKey);
+    const label = pObj?.label || targetLunaKey;
+    if (
+      !confirm(
+        `Sigur doriți să redeschideți luna ${label} (${targetLunaKey}) pentru corecții?\n\nAtenție: stocul inițial al lunii următoare nu se modifică automat; dacă schimbați stocul final, verificați manual și luna următoare.`,
+      )
+    ) {
+      return;
+    }
+    setReopening(true);
+    try {
+      const res = await combustibilFetch('/perioade/redeschide', {
+        method: 'POST',
+        body: JSON.stringify({ gestiuneId, lunaKey: targetLunaKey }),
+      });
+      setCloseSuccessMsg(res?.mesaj || `Luna ${label} a fost redeschisă.`);
+      await handleRefreshAll(gestiuneId, targetLunaKey);
+    } catch (err: any) {
+      alert(err?.message || 'Eroare la redeschiderea lunii.');
+    } finally {
+      setReopening(false);
     }
   };
 
   const activeGestiune = gestiuni.find((g) => g.id === gestiuneId) || dashboardData?.gestiune || null;
+
+  const selectedPeriod = useMemo(
+    () => perioade.find((p) => p.lunaKey === selectedLunaKey) || dashboardData?.perioada || null,
+    [perioade, selectedLunaKey, dashboardData?.perioada],
+  );
+  const activePeriod = useMemo(
+    () => perioade.find((p) => p.lunaKey === activeLunaKey) || null,
+    [perioade, activeLunaKey],
+  );
+  const isReadOnlyArchive = Boolean(selectedPeriod?.stare === 'INCHISA' || dashboardData?.isReadOnly);
+  const effectiveLunaKey = selectedPeriod?.lunaKey || selectedLunaKey || activeLunaKey || '';
 
   const tabs: Array<{
     key: TabKey;
@@ -151,6 +267,7 @@ function CombustibilPageInner() {
     icon: any;
     badge?: number | string;
     badgeTone?: 'amber' | 'rose';
+    locked?: boolean;
   }> = [
     { key: 'panou', label: 'Panou General', icon: LayoutDashboard },
     {
@@ -166,7 +283,7 @@ function CombustibilPageInner() {
     },
     { key: 'parc', label: 'Parc Auto', icon: Truck },
     { key: 'analiza', label: 'Analiză Consum', icon: BarChart3 },
-    { key: 'import', label: 'Import CSV', icon: UploadCloud },
+    { key: 'import', label: 'Import CSV', icon: UploadCloud, locked: isReadOnlyArchive },
     { key: 'rapoarte', label: 'Rapoarte PDF', icon: FileText },
     { key: 'admin', label: 'Administrare', icon: Settings },
   ];
@@ -175,7 +292,7 @@ function CombustibilPageInner() {
     <div className="min-h-screen bg-morning-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5">
       {/* HEADER BAR */}
       <div className="bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sapphire-600 to-cyan-500 text-white flex items-center justify-center shadow-md shadow-sapphire-600/20 shrink-0">
               <Fuel className="w-6 h-6" />
@@ -190,14 +307,28 @@ function CombustibilPageInner() {
                     {activeGestiune.tipCombustibil || 'Motorină'}
                   </span>
                 )}
+                {selectedPeriod && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${
+                      isReadOnlyArchive
+                        ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                        : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isReadOnlyArchive ? <Lock className="w-3 h-3" /> : <span className="w-2 h-2 rounded-full bg-emerald-500" />}
+                    <span>
+                      {selectedPeriod.label} • {isReadOnlyArchive ? 'Arhivă' : 'Activă'}
+                    </span>
+                  </span>
+                )}
               </div>
               <p className="text-xs text-sage-600 dark:text-slate-400 font-medium truncate">
-                Gestiune bazine carburant, stocuri pe firme, import pompă Seler, analiză MC &amp; bonuri PDF
+                Gestiune bazine carburant, perioade lunare &amp; arhivă, stocuri pe firme, import pompă Seler &amp; rapoarte PDF
               </p>
             </div>
           </div>
 
-          {/* RIGHT CONTROLS: GESTIUNE SWITCHER + QUICK STOCK SUMMARY + REFRESH */}
+          {/* RIGHT CONTROLS: GESTIUNE SWITCHER + MONTH SWITCHER + QUICK STOCK SUMMARY + REFRESH */}
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Gestiune Selector Pills / Dropdown */}
             {gestiuni.length > 0 && (
@@ -240,13 +371,52 @@ function CombustibilPageInner() {
               </div>
             )}
 
+            {/* Monthly Period Selector */}
+            {perioade.length > 0 && (
+              <div
+                className={`flex items-center gap-1.5 p-1 rounded-xl border ${
+                  isReadOnlyArchive
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700'
+                    : 'bg-morning-100 dark:bg-slate-800 border-morning-200 dark:border-slate-700'
+                }`}
+              >
+                <span className="flex items-center gap-1 pl-2 pr-0.5 text-[10px] font-black uppercase tracking-wider text-sage-600 dark:text-slate-400">
+                  <Calendar
+                    className={`w-3 h-3 ${
+                      isReadOnlyArchive ? 'text-amber-600 dark:text-amber-400' : 'text-sapphire-600 dark:text-cyan-400'
+                    }`}
+                  />
+                  Lună
+                </span>
+                <select
+                  aria-label="Selectează luna de combustibil"
+                  value={effectiveLunaKey}
+                  onChange={(e) => handleSelectLuna(e.target.value)}
+                  className="bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-extrabold text-sapphire-900 dark:text-white cursor-pointer"
+                >
+                  {perioade.map((p) => {
+                    const isAct = p.lunaKey === activeLunaKey && p.stare === 'DESCHISA';
+                    const badge = p.stare === 'INCHISA' ? ' 🔒' : isAct ? ' • Activă' : ' • Deschisă';
+                    return (
+                      <option key={p.lunaKey} value={p.lunaKey}>
+                        {p.label}
+                        {badge}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
             {/* Quick Live Summary Pill */}
             {dashboardData && (
-              <div className="hidden xl:flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-morning-50 dark:bg-slate-800/80 border border-morning-200 dark:border-slate-700 text-xs">
+              <div className="hidden 2xl:flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-morning-50 dark:bg-slate-800/80 border border-morning-200 dark:border-slate-700 text-xs">
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-sage-500 block leading-none">Stoc Total</span>
+                  <span className="text-[10px] font-bold uppercase text-sage-500 block leading-none">
+                    {isReadOnlyArchive ? 'Stoc Final' : 'Stoc Total'}
+                  </span>
                   <span className="font-mono font-black text-sapphire-900 dark:text-white">
-                    {fmtNum(dashboardData.totalStock)} L
+                    {fmtNum(dashboardData.totalStock, 2)} L
                   </span>
                 </div>
                 <div className="w-px h-6 bg-morning-200 dark:bg-slate-700" />
@@ -260,8 +430,8 @@ function CombustibilPageInner() {
                     }`}
                   >
                     {dashboardData.isOverloaded
-                      ? `+${fmtNum(dashboardData.overloadQty)} L`
-                      : `${fmtNum(dashboardData.freeSpace)} L`}
+                      ? `+${fmtNum(dashboardData.overloadQty, 2)} L`
+                      : `${fmtNum(dashboardData.freeSpace, 2)} L`}
                   </span>
                 </div>
               </div>
@@ -298,6 +468,9 @@ function CombustibilPageInner() {
               >
                 <Icon className={`w-3.5 h-3.5 ${active ? 'text-white' : 'text-sage-500 dark:text-slate-400'}`} />
                 <span>{t.label}</span>
+                {t.locked && (
+                  <Lock className={`w-3 h-3 ${active ? 'text-white/85' : 'text-amber-600 dark:text-amber-400'}`} />
+                )}
                 {t.badge !== undefined && (
                   <span
                     className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
@@ -316,6 +489,69 @@ function CombustibilPageInner() {
           })}
         </div>
       </div>
+
+      {/* READ-ONLY HISTORICAL ARCHIVE BANNER */}
+      {isReadOnlyArchive && selectedPeriod && (
+        <div className="rounded-2xl border-2 border-amber-400/80 dark:border-amber-600/70 bg-amber-50 dark:bg-amber-950/35 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-black text-amber-950 dark:text-amber-100">
+                Arhivă istorică — {selectedPeriod.label} (Lună închisă, doar citire)
+              </div>
+              <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200/85">
+                Puteți consulta toate stocurile, alimentările, parcul auto și genera rapoarte PDF. Modificările, ștergerile și importul CSV sunt blocate.
+                {selectedPeriod.dataInchidere ? ` • Închisă la ${fmtDateTimeRo(selectedPeriod.dataInchidere)}` : ''}
+                {selectedPeriod.inchisDe ? ` (${selectedPeriod.inchisDe})` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={reopening}
+                onClick={() => handleReopenMonth(selectedPeriod.lunaKey)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 border border-amber-400 dark:border-amber-600 text-xs font-extrabold text-amber-900 dark:text-amber-200 transition cursor-pointer disabled:opacity-50"
+                title="Doar ADMIN — redeschide luna pentru corecții excepționale"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>{reopening ? 'Se redeschide...' : 'Redeschide lună'}</span>
+              </button>
+            )}
+            {activeLunaKey && activeLunaKey !== selectedPeriod.lunaKey && (
+              <button
+                type="button"
+                onClick={handleGoToActiveMonth}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Înapoi la luna activă{activePeriod ? ` (${activePeriod.label})` : ''}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PERIOD ACTION SUCCESS BANNER */}
+      {closeSuccessMsg && (
+        <div className="rounded-2xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/35 px-4 py-3 flex items-center justify-between gap-3 text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{closeSuccessMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCloseSuccessMsg(null)}
+            className="px-2 py-1 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+          >
+            Închide
+          </button>
+        </div>
+      )}
 
       {/* ERROR BANNER */}
       {errorMsg && (
@@ -353,7 +589,9 @@ function CombustibilPageInner() {
             <CombustibilDashboardTab
               data={dashboardData}
               loading={loadingData}
+              isReadOnly={isReadOnlyArchive}
               onRefresh={() => handleRefreshAll()}
+              onOpenCloseMonth={() => setCloseModalOpen(true)}
               onOpenCompanyStock={(compId) => {
                 setActiveStockCompanyId(compId);
                 switchTab('stoc');
@@ -365,6 +603,8 @@ function CombustibilPageInner() {
             <CombustibilStocTab
               data={stocData}
               loading={loadingData}
+              lunaKey={effectiveLunaKey}
+              isReadOnly={isReadOnlyArchive}
               activeCompanyId={activeStockCompanyId}
               onSelectCompany={(id) => setActiveStockCompanyId(id)}
               onRefresh={() => handleRefreshAll()}
@@ -379,6 +619,7 @@ function CombustibilPageInner() {
             <CombustibilParcAutoTab
               categories={parcData}
               loading={loadingData}
+              periodLabel={selectedPeriod?.label}
               onOpenAdminCategories={() => {
                 setAdminInitialSubTab('categorii');
                 switchTab('admin');
@@ -386,11 +627,21 @@ function CombustibilPageInner() {
             />
           )}
 
-          {activeTab === 'analiza' && <CombustibilAnalizaTab gestiuneId={gestiuneId} />}
+          {activeTab === 'analiza' && (
+            <CombustibilAnalizaTab
+              gestiuneId={gestiuneId}
+              lunaKey={effectiveLunaKey}
+              isReadOnly={isReadOnlyArchive}
+            />
+          )}
 
           {activeTab === 'import' && (
             <CombustibilImportTab
               gestiune={activeGestiune}
+              lunaKey={effectiveLunaKey}
+              periodLabel={selectedPeriod?.label}
+              isReadOnly={isReadOnlyArchive}
+              onGoToActiveMonth={handleGoToActiveMonth}
               onImportDone={() => handleRefreshAll()}
             />
           )}
@@ -400,6 +651,8 @@ function CombustibilPageInner() {
               gestiune={activeGestiune}
               companies={dashboardData?.stocks || []}
               initialCompanyId={reportInitialCompanyId}
+              lunaKey={effectiveLunaKey}
+              periodLabel={selectedPeriod?.label}
             />
           )}
 
@@ -407,11 +660,43 @@ function CombustibilPageInner() {
             <CombustibilAdminTab
               gestiuneId={gestiuneId}
               gestiuni={gestiuni}
+              perioade={perioade}
+              activeLunaKey={activeLunaKey}
+              selectedLunaKey={effectiveLunaKey}
+              isAdmin={isAdmin}
               initialSubTab={adminInitialSubTab}
+              onSelectLuna={(lk) => {
+                handleSelectLuna(lk);
+                switchTab('panou');
+              }}
+              onOpenCloseMonth={(lk) => {
+                if (lk && lk !== effectiveLunaKey) {
+                  setSelectedLunaKey(lk);
+                }
+                setCloseModalOpen(true);
+              }}
+              onReopenMonth={(lk) => handleReopenMonth(lk)}
               onRefreshAll={(switchToId) => handleRefreshAll(switchToId)}
             />
           )}
         </div>
+      )}
+
+      {/* CLOSE MONTH & OPEN NEXT MONTH MODAL */}
+      {gestiuneId !== null && effectiveLunaKey && (
+        <CloseMonthModal
+          open={closeModalOpen}
+          gestiuneId={gestiuneId}
+          lunaKey={effectiveLunaKey}
+          onClose={() => setCloseModalOpen(false)}
+          onClosedSuccess={async (nextLunaKey) => {
+            setCloseModalOpen(false);
+            setCloseSuccessMsg(
+              `Luna a fost închisă cu succes, iar noua lună (${nextLunaKey}) a fost deschisă automat cu stocurile finale preluate pe fiecare firmă.`,
+            );
+            await handleRefreshAll(gestiuneId, nextLunaKey);
+          }}
+        />
       )}
     </div>
   );

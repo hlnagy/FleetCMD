@@ -35,8 +35,80 @@ export interface CombustibilTankItem {
   fillPercent: number;
 }
 
+export interface CombustibilPerioadaSummary {
+  id: number;
+  an: number;
+  luna: number;
+  lunaKey: string;
+  label: string;
+  stare: 'DESCHISA' | 'INCHISA';
+  dataInchidere?: string | null;
+  inchisDe?: string | null;
+  observatii?: string | null;
+  trCount?: number;
+  opCount?: number;
+  stocInitial?: number;
+  totalIntrat?: number;
+  totalIesit?: number;
+  stocFinal?: number;
+}
+
+export interface CombustibilPerioadeResponse {
+  gestiuneId: number;
+  activeLunaKey: string;
+  perioade: CombustibilPerioadaSummary[];
+}
+
+export interface CloseMonthPreviewRow {
+  companieId: number;
+  nume: string;
+  colorHex: string;
+  stocInitial: number;
+  totalIntrat: number;
+  totalIesit: number;
+  stocFinal: number;
+  transCount: number;
+}
+
+export interface CloseMonthPreview {
+  gestiune: { id: number; nume: string };
+  perioada: CombustibilPerioadaSummary;
+  isClosed: boolean;
+  nextLunaKey: string;
+  nextLunaLabel: string;
+  nextPeriodExists: boolean;
+  nextPeriodHasInitial: boolean;
+  rows: CloseMonthPreviewRow[];
+  totals: {
+    stocInitial: number;
+    totalIntrat: number;
+    totalIesit: number;
+    stocFinal: number;
+  };
+  unallocatedCount: number;
+  unallocatedConsumed: number;
+}
+
+export function getMonthDateInputs(lunaKey?: string | null, capToTodayIfCurrent = true): { start: string; end: string } {
+  const now = new Date();
+  const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const effective = lunaKey && /^\d{4}-(0[1-9]|1[0-2])$/.test(lunaKey) ? lunaKey : nowKey;
+  const [y, m] = effective.split('-').map(Number);
+  const mm = String(m).padStart(2, '0');
+  const lastDay = new Date(y, m, 0).getDate();
+  const start = `${y}-${mm}-01T00:00`;
+  const end =
+    capToTodayIfCurrent && effective === nowKey
+      ? `${y}-${mm}-${String(now.getDate()).padStart(2, '0')}T23:59`
+      : `${y}-${mm}-${String(lastDay).padStart(2, '0')}T23:59`;
+  return { start, end };
+}
+
 export interface CombustibilDashboardData {
   gestiune: CombustibilGestiune;
+  perioada?: CombustibilPerioadaSummary;
+  activeLunaKey?: string;
+  isReadOnly?: boolean;
   tankCapacity: number;
   tanks?: CombustibilTankItem[];
   totalStock: number;
@@ -85,6 +157,9 @@ export interface StockCompanyTab {
 
 export interface CombustibilStocData {
   gestiuneId: number;
+  perioada?: CombustibilPerioadaSummary;
+  activeLunaKey?: string;
+  isReadOnly?: boolean;
   companies: StockCompanyTab[];
   unallocated: {
     initial: number;
@@ -281,7 +356,8 @@ export function generateMobileSnapshotPng(data: CombustibilDashboardData) {
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '700 10px "Segoe UI", Arial, sans-serif';
-  ctx.fillText(`RAPORT STOCURI • ${data.gestiune.nume.toUpperCase()}`, 78, 62);
+  const periodSuffix = data.perioada?.label ? ` • ${data.perioada.label.toUpperCase()}` : '';
+  ctx.fillText(`RAPORT STOCURI • ${data.gestiune.nume.toUpperCase()}${periodSuffix}`, 78, 62);
 
   // Date pill
   const dtLabel = data.lastUpdate ? fmtDateTimeRo(data.lastUpdate) : 'Actualizat recent';

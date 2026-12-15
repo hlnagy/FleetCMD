@@ -289,6 +289,7 @@ export class BackupService implements OnModuleInit {
         const auditLogs = await tx.auditLog.findMany({ orderBy: { createdAt: 'desc' } });
         const aiMemories = await tx.aiMemory.findMany();
         const combustibilGestiuni = await tx.combustibilGestiune.findMany();
+        const combustibilPerioade = await tx.combustibilPerioada.findMany();
         const combustibilCompanii = await tx.combustibilCompanie.findMany();
         const combustibilCategoriiVehicule = await tx.combustibilCategorieVehicul.findMany();
         const combustibilVehicule = await tx.combustibilVehicul.findMany();
@@ -353,6 +354,7 @@ export class BackupService implements OnModuleInit {
           auditLogs,
           aiMemories,
           combustibilGestiuni,
+          combustibilPerioade,
           combustibilCompanii,
           combustibilCategoriiVehicule,
           combustibilVehicule,

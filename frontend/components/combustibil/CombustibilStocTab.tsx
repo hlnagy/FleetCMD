@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   Building2, AlertTriangle, CheckCircle2, Undo2, Redo2, Plus, Search, X,
-  CheckSquare, Trash2, ArrowRightLeft, Edit2, FileText, Truck, Save, Filter,
+  CheckSquare, Trash2, ArrowRightLeft, Edit2, FileText, Truck, Save, Filter, Lock,
 } from 'lucide-react';
 import FilterableSelect from '@/components/FilterableSelect';
 import {
@@ -20,6 +20,8 @@ import {
 interface Props {
   data: CombustibilStocData | null;
   loading: boolean;
+  lunaKey?: string;
+  isReadOnly?: boolean;
   activeCompanyId: number | -1 | null;
   onSelectCompany: (id: number | -1) => void;
   onRefresh: () => void;
@@ -29,6 +31,8 @@ interface Props {
 export default function CombustibilStocTab({
   data,
   loading,
+  lunaKey,
+  isReadOnly = false,
   activeCompanyId,
   onSelectCompany,
   onRefresh,
@@ -167,8 +171,13 @@ export default function CombustibilStocTab({
     e.preventDefault();
     if (!currentTab) return;
     const qty = parseFloat(opQty);
-    if (!qty || qty <= 0) {
+    if (isReadOnly) return;
+    if (opTip !== 'INITIAL' && (!qty || qty <= 0)) {
       alert('Introduceți o cantitate validă mai mare ca 0.');
+      return;
+    }
+    if (opTip === 'INITIAL' && isNaN(qty)) {
+      alert('Introduceți o cantitate numerică validă.');
       return;
     }
     setBusy(true);
@@ -182,6 +191,7 @@ export default function CombustibilStocTab({
           cantitate: qty,
           data: opDate || toDatetimeLocalValue(),
           descriere: opDesc,
+          lunaKey: lunaKey || data.perioada?.lunaKey,
         }),
       });
       setOpQty('');
@@ -333,11 +343,12 @@ export default function CombustibilStocTab({
   };
 
   const handleUndoRedo = async (action: 'undo' | 'redo') => {
+    if (isReadOnly) return;
     setBusy(true);
     try {
       const res = await combustibilFetch(`/stoc/${action}`, {
         method: 'POST',
-        body: JSON.stringify({ gestiuneId: data.gestiuneId }),
+        body: JSON.stringify({ gestiuneId: data.gestiuneId, lunaKey: lunaKey || data.perioada?.lunaKey }),
       });
       if (!res.succes) alert(res.mesaj);
       onRefresh();
@@ -360,26 +371,33 @@ export default function CombustibilStocTab({
             Intrări cisternă, stoc inițial, ieșiri manuale, mutări între firme și detectare duplicate.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={!data.canUndo || busy}
-            onClick={() => handleUndoRedo('undo')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-extrabold transition cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            disabled={!data.canRedo || busy}
-            onClick={() => handleUndoRedo('redo')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-xs font-extrabold transition cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            <span>Redo</span>
-          </button>
-        </div>
+        {!isReadOnly ? (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!data.canUndo || busy}
+              onClick={() => handleUndoRedo('undo')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-extrabold transition cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              disabled={!data.canRedo || busy}
+              onClick={() => handleUndoRedo('redo')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-xs font-extrabold transition cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>Redo</span>
+            </button>
+          </div>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-extrabold">
+            <Lock className="w-3.5 h-3.5" />
+            <span>Doar citire — lună închisă</span>
+          </span>
+        )}
       </div>
 
       {/* Duplicate Warning Banner */}
@@ -503,8 +521,20 @@ export default function CombustibilStocTab({
           </div>
         </div>
 
-        {/* Card 2: Quick Add Form (only when a company is selected) */}
-        {currentTab ? (
+        {/* Card 2: Quick Add Form (only when a company is selected and month is open) */}
+        {isReadOnly ? (
+          <div className="lg:col-span-5 bg-amber-50/70 dark:bg-amber-950/25 rounded-2xl p-5 border border-amber-300/80 dark:border-amber-800 flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="text-xs text-amber-950 dark:text-amber-200 space-y-1">
+              <div className="font-black">Lună închisă — Arhivă protejată</div>
+              <p className="text-[11px] opacity-90">
+                Adăugarea de intrări cisternă, ieșiri manuale, editarea sau ștergerea alimentărilor sunt dezactivate pentru perioadele închise. Puteți căuta, verifica și genera rapoarte PDF.
+              </p>
+            </div>
+          </div>
+        ) : currentTab ? (
           <form
             onSubmit={handleQuickAdd}
             className="lg:col-span-5 bg-white rounded-2xl p-4 border border-morning-200 shadow-xs space-y-2.5"
@@ -532,7 +562,7 @@ export default function CombustibilStocTab({
                 <input
                   type="number"
                   step="0.01"
-                  min="0.01"
+                  min={opTip === 'INITIAL' ? undefined : '0.01'}
                   required
                   value={opQty}
                   onChange={(e) => setOpQty(e.target.value)}
@@ -650,27 +680,29 @@ export default function CombustibilStocTab({
             <span className="text-[11px] font-bold text-sage-600">
               {activeHistory.length} înregistrări
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectionMode((p) => !p);
-                setSelectedKeys(new Set());
-                setLastClickedIdx(null);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                selectionMode
-                  ? 'bg-sapphire-600 text-white border-sapphire-600'
-                  : 'bg-morning-50 hover:bg-morning-100 text-sapphire-900 border-morning-300'
-              }`}
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>Selecție Multiplă {selectionMode && selectedKeys.size > 0 ? `(${selectedKeys.size})` : ''}</span>
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode((p) => !p);
+                  setSelectedKeys(new Set());
+                  setLastClickedIdx(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  selectionMode
+                    ? 'bg-sapphire-600 text-white border-sapphire-600'
+                    : 'bg-morning-50 hover:bg-morning-100 text-sapphire-900 border-morning-300'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>Selecție Multiplă {selectionMode && selectedKeys.size > 0 ? `(${selectedKeys.size})` : ''}</span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Bulk Action Bar */}
-        {selectionMode && (
+        {!isReadOnly && selectionMode && (
           <div className="p-3 bg-morning-100 border-b border-morning-200 flex flex-wrap items-center gap-3 text-xs">
             <span className="font-black text-sapphire-900">
               Selectate: {selectedKeys.size} <span className="font-normal text-sage-600">(Shift+Click pentru interval)</span>
@@ -720,7 +752,7 @@ export default function CombustibilStocTab({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-morning-50 border-b border-morning-200 text-[10px] font-extrabold uppercase tracking-wider text-sage-700">
-                {selectionMode && (
+                {!isReadOnly && selectionMode && (
                   <th className="p-3 w-10 text-center">
                     <input
                       type="checkbox"
@@ -734,13 +766,13 @@ export default function CombustibilStocTab({
                 <th className="p-3 text-center">Tip</th>
                 <th className="p-3 text-right">Cantitate</th>
                 <th className="p-3">Detalii / Vehicul</th>
-                <th className="p-3 text-right">Acțiuni</th>
+                {!isReadOnly && <th className="p-3 text-right">Acțiuni</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-morning-100">
               {activeHistory.length === 0 ? (
                 <tr>
-                  <td colSpan={selectionMode ? 6 : 5} className="p-8 text-center text-sage-600 italic">
+                  <td colSpan={!isReadOnly ? (selectionMode ? 6 : 5) : 4} className="p-8 text-center text-sage-600 italic">
                     Nu există operațiuni înregistrate conform filtrului.
                   </td>
                 </tr>
@@ -759,7 +791,7 @@ export default function CombustibilStocTab({
                           : 'hover:bg-morning-50'
                       }`}
                     >
-                      {selectionMode && (
+                      {!isReadOnly && selectionMode && (
                         <td className="p-3 text-center">
                           <input
                             type="checkbox"
@@ -834,26 +866,28 @@ export default function CombustibilStocTab({
                           </div>
                         )}
                       </td>
-                      <td className="p-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(item)}
-                            title="Editează / Mută la altă firmă"
-                            className="p-1.5 rounded-lg bg-morning-100 hover:bg-sapphire-100 text-sapphire-700 transition cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSingle(item)}
-                            title="Șterge"
-                            className="p-1.5 rounded-lg bg-morning-100 hover:bg-rose-100 text-rose-600 transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
+                      {!isReadOnly && (
+                        <td className="p-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(item)}
+                              title="Editează / Mută la altă firmă"
+                              className="p-1.5 rounded-lg bg-morning-100 hover:bg-sapphire-100 text-sapphire-700 transition cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSingle(item)}
+                              title="Șterge"
+                              className="p-1.5 rounded-lg bg-morning-100 hover:bg-rose-100 text-rose-600 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })

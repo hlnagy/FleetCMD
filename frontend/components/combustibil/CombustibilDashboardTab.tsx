@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   Fuel, Camera, Edit3, AlertTriangle, CheckCircle2, ArrowRight,
-  Gauge, Calendar, ArrowDownCircle, Building2, X, Save, Plus, Minus, Trash2,
+  Gauge, Calendar, ArrowDownCircle, Building2, X, Save, Plus, Minus, Trash2, Lock,
 } from 'lucide-react';
 import {
   CombustibilDashboardData,
@@ -17,7 +17,9 @@ import {
 interface Props {
   data: CombustibilDashboardData | null;
   loading: boolean;
+  isReadOnly?: boolean;
   onRefresh: () => void;
+  onOpenCloseMonth?: () => void;
   onOpenCompanyStock: (companyId: number | -1) => void;
 }
 
@@ -26,7 +28,14 @@ interface TankDraft {
   capacity: string;
 }
 
-export default function CombustibilDashboardTab({ data, loading, onRefresh, onOpenCompanyStock }: Props) {
+export default function CombustibilDashboardTab({
+  data,
+  loading,
+  isReadOnly = false,
+  onRefresh,
+  onOpenCloseMonth,
+  onOpenCompanyStock,
+}: Props) {
   const [editCapOpen, setEditCapOpen] = useState(false);
   const [tankDrafts, setTankDrafts] = useState<TankDraft[]>([]);
   const [savingCap, setSavingCap] = useState(false);
@@ -153,14 +162,27 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => generateMobileSnapshotPng(data)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sapphire-600 dark:hover:bg-sapphire-500 text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
-        >
-          <Camera className="w-4 h-4" />
-          <span>Snapshot Mobil (PNG)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isReadOnly && onOpenCloseMonth && (
+            <button
+              type="button"
+              onClick={onOpenCloseMonth}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
+              title="Închide luna curentă și transferă automat stocurile finale în luna următoare"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Închide Luna{data.perioada?.label ? ` (${data.perioada.label})` : ''}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => generateMobileSnapshotPng(data)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sapphire-600 dark:hover:bg-sapphire-500 text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
+          >
+            <Camera className="w-4 h-4" />
+            <span>Snapshot Mobil (PNG)</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Grid: Hero Capacity Card + Company Cards */}
@@ -174,14 +196,16 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
                 : 'bg-gradient-to-br from-sapphire-600 via-blue-700 to-indigo-800'
             }`}
           >
-            <button
-              type="button"
-              onClick={openTankConfigModal}
-              title="Configurează numărul de rezervoare și capacitatea fiecăruia"
-              className="absolute top-3.5 right-3.5 p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={openTankConfigModal}
+                title="Configurează numărul de rezervoare și capacitatea fiecăruia"
+                className="absolute top-3.5 right-3.5 p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+            )}
 
             <div className="text-center space-y-1 mb-4">
               <div className="w-11 h-11 mx-auto rounded-full bg-white/20 flex items-center justify-center shadow-inner mb-2">
@@ -189,7 +213,7 @@ export default function CombustibilDashboardTab({ data, loading, onRefresh, onOp
               </div>
               <h3 className="text-lg font-black tracking-tight">Panou General — {data.gestiune.nume}</h3>
               <p className="text-[11px] uppercase tracking-widest text-white/75 font-bold">
-                Ansamblu Rezerve ({data.gestiune.tipCombustibil})
+                Ansamblu Rezerve ({data.gestiune.tipCombustibil}){data.perioada?.label ? ` • ${data.perioada.label}` : ''}
               </p>
             </div>
 
