@@ -2763,7 +2763,13 @@ export class EFacturaService implements OnModuleInit {
         }
         numarComandaLucru = genNumar;
 
-        const contorExec = Number(data.valoareContor !== undefined && data.valoareContor !== null ? data.valoareContor : (vehicul.valoareContorCurent || 0));
+        const parsedContorDirect =
+          data.valoareContor !== undefined &&
+          data.valoareContor !== null &&
+          String(data.valoareContor).trim() !== ''
+            ? Number(data.valoareContor)
+            : 0;
+        const contorExec = Number.isFinite(parsedContorDirect) && parsedContorDirect > 0 ? parsedContorDirect : 0;
         
         // Multi-mecanici suport
         let mecanicString = 'Atelier Intern';
@@ -2804,7 +2810,7 @@ export class EFacturaService implements OnModuleInit {
             vehiculId: targetVehiculId,
             mecanicResponsabil: mecanicString,
             observatii: observatiiText,
-            valoareContorLaExecutie: contorExec > 0 ? contorExec : (vehicul.valoareContorCurent || 0),
+            valoareContorLaExecutie: contorExec,
             stare: data.autoFinalize ? 'FINALIZAT' : 'IN_LUCRU',
             dataDeschidere: dataComandaDeschidere,
             dataFinalizare: data.autoFinalize ? new Date() : null,

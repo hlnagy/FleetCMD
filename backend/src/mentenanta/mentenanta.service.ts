@@ -936,7 +936,23 @@ export class MentenantaService {
     );
   }
 
-  async finalizeazaComandaLucru(comandaId: string) {
+  async finalizeazaComandaLucru(
+    comandaId: string,
+    options?: { dataFinalizare?: string | Date },
+  ) {
+    let effectiveDataFinalizare = new Date();
+    if (
+      options?.dataFinalizare !== undefined &&
+      options?.dataFinalizare !== null &&
+      String(options.dataFinalizare).trim() !== ''
+    ) {
+      const parsedFinalizare = this.parseDevizDateInput(options.dataFinalizare);
+      if (!parsedFinalizare) {
+        throw new BadRequestException('Data finalizării lucrării nu este validă.');
+      }
+      effectiveDataFinalizare = parsedFinalizare;
+    }
+
     return this.prisma.$transaction(
       async (tx) => {
         const comanda = await tx.comandaLucru.findUnique({
@@ -1085,14 +1101,14 @@ export class MentenantaService {
                 },
                 update: {
                   ...(comandaContor > 0 ? { ultimulSchimbContor: comandaContor } : {}),
-                  ultimulSchimbData: new Date(),
+                  ultimulSchimbData: effectiveDataFinalizare,
                   observatii: `Resetat automat prin finalizare Comandă de Lucru ${comanda.numarComanda}`,
                 },
                 create: {
                   vehiculId: comanda.vehiculId,
                   regulaAlertaId: reg.id,
                   ultimulSchimbContor: fallbackContor,
-                  ultimulSchimbData: new Date(),
+                  ultimulSchimbData: effectiveDataFinalizare,
                   observatii: `Resetat automat prin finalizare Comandă de Lucru ${comanda.numarComanda}`,
                 },
               });
@@ -1105,7 +1121,7 @@ export class MentenantaService {
           where: { id: comandaId },
           data: {
             stare: 'FINALIZAT',
-            dataFinalizare: new Date(),
+            dataFinalizare: effectiveDataFinalizare,
           },
         });
 
@@ -1265,12 +1281,13 @@ export class MentenantaService {
     );
   }
 
-  // UPDATE COMANDĂ DE LUCRU: Editare (dată deviz, mecanic, observații, elemente)
+  // UPDATE COMANDĂ DE LUCRU: Editare (dată deviz, contor KM/mTH, mecanic, observații, elemente)
   async updateComandaLucru(comandaId: string, data: {
     mecanicResponsabil?: string;
     observatii?: string;
     dataDeschidere?: string | Date;
     dataFinalizare?: string | Date | null;
+    valoareContorLaExecutie?: number | string | null;
     elementeComanda?: Array<{
       id?: string;
       sarcinaMentenantaId?: string | null;
@@ -1310,10 +1327,27 @@ export class MentenantaService {
       throw new BadRequestException('Data finalizării devizului nu este validă.');
     }
 
+    let parsedContor: number | undefined = undefined;
+    if (data.valoareContorLaExecutie !== undefined) {
+      if (
+        data.valoareContorLaExecutie === null ||
+        String(data.valoareContorLaExecutie).trim() === ''
+      ) {
+        parsedContor = 0;
+      } else {
+        const num = Number(data.valoareContorLaExecutie);
+        if (!Number.isFinite(num) || num < 0) {
+          throw new BadRequestException('Valoarea contorului (KM / mTH) trebuie să fie un număr pozitiv.');
+        }
+        parsedContor = num;
+      }
+    }
+
     const hasDateUpdate = data.dataDeschidere !== undefined || data.dataFinalizare !== undefined;
     const hasContentUpdate =
       data.mecanicResponsabil !== undefined ||
       data.observatii !== undefined ||
+      parsedContor !== undefined ||
       data.elementeComanda !== undefined;
 
     return this.prisma.$transaction(
@@ -1345,7 +1379,12 @@ export class MentenantaService {
           });
         }
 
-        if (data.mecanicResponsabil || data.observatii !== undefined || hasDateUpdate) {
+        if (
+          data.mecanicResponsabil ||
+          data.observatii !== undefined ||
+          hasDateUpdate ||
+          parsedContor !== undefined
+        ) {
           await tx.comandaLucru.update({
             where: { id: comandaId },
             data: {
@@ -1353,8 +1392,38 @@ export class MentenantaService {
               ...(data.observatii !== undefined ? { observatii: data.observatii } : {}),
               ...(parsedDataDeschidere ? { dataDeschidere: parsedDataDeschidere } : {}),
               ...(parsedDataFinalizare !== undefined ? { dataFinalizare: parsedDataFinalizare } : {}),
+              ...(parsedContor !== undefined ? { valoareContorLaExecutie: parsedContor } : {}),
             },
           });
+        }
+
+        // Înregistrăm contorul pe vehicul & în istoric EXCLUSIV dacă utilizatorul a introdus o valoare > 0 nouă/modificată
+        const prevContor = Number(comanda.valoareContorLaExecutie || 0);
+        if (parsedContor !== undefined && parsedContor > 0 && parsedContor !== prevContor) {
+          const vehicul = await tx.vehicul.findUnique({ where: { id: comanda.vehiculId } });
+          if (vehicul) {
+            const effectiveContorDate = parsedDataDeschidere || comanda.dataDeschidere || new Date();
+            const currentVehContor = Number(vehicul.valoareContorCurent || 0);
+            if (parsedContor >= currentVehContor) {
+              await tx.vehicul.update({
+                where: { id: comanda.vehiculId },
+                data: {
+                  valoareContorCurent: parsedContor,
+                  dataInregistrareContor: effectiveContorDate,
+                },
+              });
+            }
+            await tx.istoricContorVehicul.create({
+              data: {
+                vehiculId: comanda.vehiculId,
+                valoareContor: parsedContor,
+                dataInregistrare: effectiveContorDate,
+                sursa: 'SERVICE',
+                operator: data.mecanicResponsabil || comanda.mecanicResponsabil || 'Atelier Intern',
+                observatii: `Actualizare contor pe Comandă de Lucru ${comanda.numarComanda} (${parsedContor} ${vehicul.tipMasurare})`,
+              },
+            });
+          }
         }
 
         // Dacă s-a modificat data unui deviz FINALIZAT, sincronizăm automat și data completărilor/schimburilor de fluide asociate

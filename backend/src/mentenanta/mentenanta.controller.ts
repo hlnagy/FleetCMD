@@ -76,8 +76,11 @@ export class MentenantaController {
   }
 
   @Patch('comanda-lucru/:id/finalizeaza')
-  finalizeazaComandaLucru(@Param('id') id: string) {
-    return this.mentenantaService.finalizeazaComandaLucru(id);
+  finalizeazaComandaLucru(
+    @Param('id') id: string,
+    @Body() body?: { dataFinalizare?: string | Date },
+  ) {
+    return this.mentenantaService.finalizeazaComandaLucru(id, body);
   }
 
   @Patch('comanda-lucru/:id/anuleaza')

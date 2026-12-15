@@ -1984,7 +1984,7 @@ export default function FisaTehnicaPage() {
                     Stare: <span className="uppercase">{showViewModal.stare}</span>
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Dată Emitere: {new Date(showViewModal.dataDeschidere).toLocaleDateString('ro-RO')}
+                    Data deschidere deviz: {new Date(showViewModal.dataDeschidere).toLocaleDateString('ro-RO')}
                   </p>
                 </div>
               </div>
@@ -2007,8 +2007,13 @@ export default function FisaTehnicaPage() {
                 <div>
                   <p className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">Date Tehnice Execuție</p>
                   <p><strong>Serie Șasiu / VIN:</strong> {showViewModal.vehiculSerieSasiu}</p>
-                  <p><strong>Contor la Execuție:</strong> {showViewModal.valoareContorLaExecutie} {showViewModal.vehiculTipMasurare}</p>
-                  <p><strong>Dată Finalizare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
+                  <p>
+                    <strong>Contor la Execuție:</strong>{' '}
+                    {Number(showViewModal.valoareContorLaExecutie || 0) > 0
+                      ? `${Number(showViewModal.valoareContorLaExecutie).toLocaleString('ro-RO')} ${showViewModal.vehiculTipMasurare}`
+                      : 'Nespecificat (neînregistrat)'}
+                  </p>
+                  <p><strong>Data finalizare lucrare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
                 </div>
               </div>
 

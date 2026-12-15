@@ -9,12 +9,14 @@ import {
   Wrench, Plus, CheckCircle2, DollarSign, Filter, Search, FileText, X, Trash2,
   ShieldAlert, UserPlus, Users, Check, Clock, PackageCheck, Printer, Eye, Edit3,
   Unlock, RotateCcw, Calendar, Truck, Loader2, Package, Minus, AlertCircle, Info,
-  ShoppingCart, RefreshCw, GripHorizontal, Maximize2, Minimize2, Building2, ChevronDown, ChevronUp, GitMerge
+  ShoppingCart, RefreshCw, GripHorizontal, Maximize2, Minimize2, Building2, ChevronDown, ChevronUp, GitMerge, Gauge
 } from 'lucide-react';
 import { showConfirm } from '@/lib/swal';
 import DraggableModal from '@/components/DraggableModal';
 import { useTabWorkspace } from '@/lib/TabWorkspaceContext';
 import { isTireCategoryName, isTireItem } from '@/lib/tires';
+
+const isMthUnit = (tip?: string | null) => /MTH|ORE|OR[ĂA]|HOUR/i.test(String(tip || ''));
 
 const serializeWorkOrderElement = (el: any) => ({
   ...(el.id ? { id: el.id } : {}),
@@ -199,7 +201,7 @@ export default function ComenziLucruPage() {
   // Form State Comandă Lucru Nouă
   const [selectedVehiculId, setSelectedVehiculId] = useState('');
   const [dataDeschidereNoua, setDataDeschidereNoua] = useState<string>(() => getTodayInputDate());
-  const [valoareContorExecutie, setValoareContorExecutie] = useState<string>('0');
+  const [valoareContorExecutie, setValoareContorExecutie] = useState<string>('');
   const [selectedMecanici, setSelectedMecanici] = useState<string[]>([]);
   const [observatii, setObservatii] = useState('');
   const [autoFinalize, setAutoFinalize] = useState(false);
@@ -238,9 +240,23 @@ export default function ComenziLucruPage() {
 
   // Form State Editare Comandă Lucru
   const [editDataDeschidere, setEditDataDeschidere] = useState<string>(() => getTodayInputDate());
+  const [editValoareContor, setEditValoareContor] = useState<string>('');
   const [editMecanici, setEditMecanici] = useState<string[]>([]);
   const [editObservatii, setEditObservatii] = useState('');
   const [editElemente, setEditElemente] = useState<any[]>([]);
+
+  // Modal Confirmare Finalizare (cu Data finalizare lucrare)
+  const [finalizeModalTarget, setFinalizeModalTarget] = useState<{
+    mode: 'SAVE_AND_FINALIZE' | 'FINALIZE_ONLY';
+    comandaId: string;
+    numarComanda: string;
+    vehiculLabel: string;
+    dataDeschidere: string;
+    contorValue: number;
+    contorUnit: string;
+  } | null>(null);
+  const [finalizeModalDate, setFinalizeModalDate] = useState<string>(() => getTodayInputDate());
+  const [isConfirmingFinalize, setIsConfirmingFinalize] = useState(false);
 
   // Quick-Add Bar State pentru Editor Comandă & Căutare Piese
   const [quickPilonCost, setQuickPilonCost] = useState<'PIESA_STOC' | 'PIESA_DEZMEMBRATA' | 'PIESA_DIRECTA' | 'MANOPERA_INTERNA' | 'PRESTATIE_EXTERNA'>('PIESA_STOC');
@@ -404,7 +420,7 @@ export default function ComenziLucruPage() {
 
   const handleSelectVehicul = (vId: string) => {
     setSelectedVehiculId(vId);
-    setValoareContorExecutie('0');
+    setValoareContorExecutie('');
   };
 
   const handleSelectArticolStoc = (articolId: string) => {
@@ -501,7 +517,7 @@ export default function ComenziLucruPage() {
     }
 
     if (!dataDeschidereNoua) {
-      alert('Vă rugăm să selectați data devizului!');
+      alert('Vă rugăm să selectați data deschiderii devizului!');
       return;
     }
 
@@ -618,27 +634,19 @@ export default function ComenziLucruPage() {
     }
   };
 
-  const handleFinalizeazaComanda = async (id: string, numarComanda: string) => {
-    const confirmed = await showConfirm(
-      'Finalizare Comandă de Lucru',
-      `Doriți să finalizați Comanda de Lucru ${numarComanda}? Aceasta va scădea stocul pieselor și va înregistra data finalizării!`,
-      'Da, finalizează comanda',
-      'Anulează'
-    );
-    if (!confirmed) return;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${id}/finalizeaza`, { method: 'PATCH' });
-      if (res.ok) {
-        fetchData();
-        alert(`Comanda ${numarComanda} a fost FINALIZATĂ! Data finalizării a fost înregistrată, iar stocul a fost actualizat.`);
-      } else {
-        const err = await res.json();
-        alert(`Eroare finalizare: ${err.message}`);
-      }
-    } catch (e) {
-      alert('Eroare la finalizarea comandei.');
-    }
+  const handleFinalizeazaComanda = (cl: any) => {
+    const openDate = toInputDateValue(cl.dataDeschidere);
+    const today = getTodayInputDate();
+    setFinalizeModalDate(openDate && openDate > today ? openDate : today);
+    setFinalizeModalTarget({
+      mode: 'FINALIZE_ONLY',
+      comandaId: cl.id,
+      numarComanda: cl.numarComanda,
+      vehiculLabel: cl.vehiculNumarIntern || cl.vehiculInmatriculare || 'Utilaj',
+      dataDeschidere: openDate,
+      contorValue: Number(cl.valoareContorLaExecutie || 0),
+      contorUnit: isMthUnit(cl.vehiculTipMasurare) ? 'mTH' : (cl.vehiculTipMasurare || 'KM'),
+    });
   };
 
   const handleAnuleazaComanda = async (cl: any) => {
@@ -973,6 +981,8 @@ export default function ComenziLucruPage() {
     setShowEditModal(cl);
     const mecArr = cl.mecanicResponsabil ? cl.mecanicResponsabil.split(',').map((s: string) => s.trim()) : [];
     setEditDataDeschidere(toInputDateValue(cl.dataDeschidere));
+    const existingContor = Number(cl.valoareContorLaExecutie || 0);
+    setEditValoareContor(existingContor > 0 ? String(existingContor) : '');
     setEditMecanici(mecArr);
     setEditObservatii(cl.observatii || '');
     setEditElemente((cl.elementeComanda || []).map((el: any) => ({ ...el })));
@@ -1029,9 +1039,12 @@ export default function ComenziLucruPage() {
     if (e) e.preventDefault();
     if (!showEditModal) return;
     if (!editDataDeschidere) {
-      alert('Data devizului este obligatorie.');
+      alert('Data deschiderii devizului este obligatorie.');
       return;
     }
+
+    const parsedEditContor =
+      editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
 
     try {
       const res = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${showEditModal.id}/update`, {
@@ -1039,6 +1052,7 @@ export default function ComenziLucruPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           dataDeschidere: editDataDeschidere,
+          valoareContorLaExecutie: parsedEditContor,
           mecanicResponsabil: editMecanici.join(', '),
           observatii: editObservatii,
           elementeComanda: editElemente.map(serializeWorkOrderElement),
@@ -1349,9 +1363,13 @@ export default function ComenziLucruPage() {
     setEditElemente(editElemente.filter((_, i) => i !== index));
   };
 
-  // Save and Finalize in 1-Click
-  const handleSaveAndFinalize = async () => {
+  // Save and Finalize: deschide modalul de confirmare care cere și Data finalizare lucrare
+  const handleSaveAndFinalize = () => {
     if (!showEditModal) return;
+    if (!editDataDeschidere) {
+      alert('Data deschiderii devizului este obligatorie.');
+      return;
+    }
 
     const draftAllocation = getDraftStockAllocation();
     for (const [articolId, totalSolicitat] of Array.from(draftAllocation.entries())) {
@@ -1366,52 +1384,90 @@ export default function ComenziLucruPage() {
       }
     }
 
-    const confirmed = await showConfirm(
-      'Salvare & Finalizare Imediată',
-      `Doriți să salvați toate modificările și să FINALIZEZI imediat Comanda de Lucru ${showEditModal.numarComanda}?\n\n• Se vor scădea automat piesele din stoc conform metodei FIFO.\n• Comanda va primi starea FINALIZAT.\n• Se vor actualiza costurile de mentenanță.`,
-      'Da, salvează și finalizează',
-      'Anulează'
-    );
-    if (!confirmed) return;
+    const today = getTodayInputDate();
+    const parsedEditContor =
+      editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+    setFinalizeModalDate(editDataDeschidere && editDataDeschidere > today ? editDataDeschidere : today);
+    setFinalizeModalTarget({
+      mode: 'SAVE_AND_FINALIZE',
+      comandaId: showEditModal.id,
+      numarComanda: showEditModal.numarComanda,
+      vehiculLabel: showEditModal.vehiculNumarIntern || showEditModal.vehiculInmatriculare || 'Utilaj',
+      dataDeschidere: editDataDeschidere,
+      contorValue: parsedEditContor,
+      contorUnit: isMthUnit(showEditModal.vehiculTipMasurare) ? 'mTH' : (showEditModal.vehiculTipMasurare || 'KM'),
+    });
+  };
 
-    setIsSavingAndFinalizing(true);
+  // Execută salvarea (dacă este din editor) și finalizarea cu Data finalizare lucrare selectată
+  const handleConfirmFinalizeModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!finalizeModalTarget) return;
+    if (!finalizeModalDate) {
+      alert('Vă rugăm să selectați data finalizării lucrării!');
+      return;
+    }
+
+    const { mode, comandaId, numarComanda } = finalizeModalTarget;
+    setIsConfirmingFinalize(true);
+    if (mode === 'SAVE_AND_FINALIZE') {
+      setIsSavingAndFinalizing(true);
+    }
+
     try {
-      // 1. Update command
-      const resUpdate = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${showEditModal.id}/update`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dataDeschidere: editDataDeschidere || undefined,
-          mecanicResponsabil: editMecanici.join(', '),
-          observatii: editObservatii,
-          elementeComanda: editElemente.map(serializeWorkOrderElement),
-        }),
-      });
+      if (mode === 'SAVE_AND_FINALIZE') {
+        const parsedEditContor =
+          editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+        const resUpdate = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${comandaId}/update`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dataDeschidere: editDataDeschidere || undefined,
+            valoareContorLaExecutie: parsedEditContor,
+            mecanicResponsabil: editMecanici.join(', '),
+            observatii: editObservatii,
+            elementeComanda: editElemente.map(serializeWorkOrderElement),
+          }),
+        });
 
-      if (!resUpdate.ok) {
-        const errUpd = await resUpdate.json().catch(() => ({}));
-        alert(`Eroare la salvarea modificărilor comenzii: ${errUpd.message || resUpdate.statusText}`);
-        setIsSavingAndFinalizing(false);
-        return;
+        if (!resUpdate.ok) {
+          const errUpd = await resUpdate.json().catch(() => ({}));
+          alert(`Eroare la salvarea modificărilor comenzii: ${errUpd.message || resUpdate.statusText}`);
+          return;
+        }
       }
 
-      // 2. Finalize
-      const resFinalize = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${showEditModal.id}/finalizeaza`, {
+      const resFinalize = await fetch(`${API_BASE_URL}/mentenanta/comanda-lucru/${comandaId}/finalizeaza`, {
         method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataFinalizare: finalizeModalDate }),
       });
 
       if (resFinalize.ok) {
-        setShowEditModal(null);
+        const formattedFin = new Date(`${finalizeModalDate}T12:00:00`).toLocaleDateString('ro-RO');
+        setFinalizeModalTarget(null);
+        if (mode === 'SAVE_AND_FINALIZE') {
+          setShowEditModal(null);
+        }
         await fetchData();
-        alert(`Comanda de Lucru ${showEditModal.numarComanda} a fost salvată și FINALIZATĂ cu succes!\n\nPiesele au fost scăzute din stoc FIFO.`);
+        alert(
+          mode === 'SAVE_AND_FINALIZE'
+            ? `Comanda de Lucru ${numarComanda} a fost salvată și FINALIZATĂ (data finalizare: ${formattedFin})!\n\nPiesele au fost scăzute din stoc FIFO.`
+            : `Comanda ${numarComanda} a fost FINALIZATĂ (data finalizare: ${formattedFin})! Stocul a fost actualizat FIFO.`
+        );
       } else {
         const err = await resFinalize.json().catch(() => ({}));
-        alert(`Comanda a fost salvată, dar finalizarea a eșuat: ${err.message || 'Verificați datele.'}`);
+        alert(
+          mode === 'SAVE_AND_FINALIZE'
+            ? `Comanda a fost salvată, dar finalizarea a eșuat: ${err.message || 'Verificați datele.'}`
+            : `Eroare finalizare: ${err.message || 'Verificați datele.'}`
+        );
         await fetchData();
       }
-    } catch (e: any) {
-      alert(`Eroare la procesare: ${e.message || e}`);
+    } catch (err: any) {
+      alert(`Eroare la procesare: ${err?.message || err}`);
     } finally {
+      setIsConfirmingFinalize(false);
       setIsSavingAndFinalizing(false);
     }
   };
@@ -1644,7 +1700,7 @@ export default function ComenziLucruPage() {
 
           <button
             onClick={() => {
-              setValoareContorExecutie('0');
+              setValoareContorExecutie('');
               setDataDeschidereNoua(getTodayInputDate());
               setShowAddModal(true);
               setVehiculSearchQuery('');
@@ -2250,7 +2306,7 @@ export default function ComenziLucruPage() {
                           </button>
 
                           <button
-                            onClick={() => handleFinalizeazaComanda(cl.id, cl.numarComanda)}
+                            onClick={() => handleFinalizeazaComanda(cl)}
                             title="Finalizează & Închide Comanda"
                             className="px-2.5 py-1 rounded-lg bg-sapphire-500 hover:bg-sapphire-600 text-white text-[11px] font-bold shadow-xs transition"
                           >
@@ -2298,7 +2354,9 @@ export default function ComenziLucruPage() {
       {showEditModal && (
         <DraggableModal
           isOpen={!!showEditModal}
-          onClose={() => setShowEditModal(null)}
+          onClose={() => {
+            if (!finalizeModalTarget) setShowEditModal(null);
+          }}
           defaultWidth={1150}
           defaultHeight={820}
           minWidth={550}
@@ -2341,11 +2399,15 @@ export default function ComenziLucruPage() {
                       <span className="text-slate-700 font-semibold">{marcaModel}</span>
                     ) : null;
                   })()}
-                  {showEditModal.valoareContorLaExecutie > 0 && (
-                    <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md font-mono font-bold border border-emerald-200">
-                      Contor: {showEditModal.valoareContorLaExecutie.toLocaleString('ro-RO')} {showEditModal.vehiculTipMasurare || 'KM'}
-                    </span>
-                  )}
+                  {(() => {
+                    const liveContor = editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+                    const unitLbl = isMthUnit(showEditModal.vehiculTipMasurare) ? 'mTH' : (showEditModal.vehiculTipMasurare || 'KM');
+                    return liveContor > 0 ? (
+                      <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md font-mono font-bold border border-emerald-200">
+                        Contor: {liveContor.toLocaleString('ro-RO')} {unitLbl}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
               </div>
 
@@ -2354,9 +2416,11 @@ export default function ComenziLucruPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    const liveContor = editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
                     setShowViewModal({
                       ...showEditModal,
                       dataDeschidere: editDataDeschidere || showEditModal.dataDeschidere,
+                      valoareContorLaExecutie: liveContor,
                       mecanicResponsabil: editMecanici.join(', '),
                       observatii: editObservatii,
                       elementeComanda: editElemente,
@@ -2437,38 +2501,111 @@ export default function ComenziLucruPage() {
                 </div>
               </div>
 
-              {/* OBSERVAȚII & DATA DEVIZULUI */}
-              <div className="lg:col-span-7 lg:pl-4 space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <label className="text-sapphire-900 font-black text-xs block">
-                    Descriere Lucrare / Observații Intervenție
-                  </label>
-                  <div className="flex items-center space-x-2 shrink-0">
-                    <label
-                      htmlFor="editDataDeschidereInput"
-                      className="text-[11px] font-bold text-sage-700 flex items-center space-x-1"
-                    >
-                      <Calendar className="w-3.5 h-3.5 text-sapphire-500" />
-                      <span>Data Deviz:</span>
-                    </label>
-                    <input
-                      id="editDataDeschidereInput"
-                      type="date"
-                      required
-                      value={editDataDeschidere}
-                      onChange={(e) => setEditDataDeschidere(e.target.value)}
-                      className="bg-morning-100 border border-morning-200 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-sapphire-900 focus:outline-none focus:ring-2 focus:ring-sapphire-400/40 focus:border-sapphire-400"
-                    />
+              {/* OBSERVAȚII, DATA DESCHIDERE DEVIZ & INDEX CONTOR OPȚIONAL */}
+              {(() => {
+                const editVeh = vehicule.find((v) => v.id === showEditModal.vehiculId);
+                const isEditMth = isMthUnit(showEditModal.vehiculTipMasurare || editVeh?.tipMasurare);
+                const editUnitLbl = isEditMth ? 'mTH' : 'KM';
+                const editIsTrailer =
+                  editVeh?.categorieEnum === 'REMORCA' ||
+                  editVeh?.categorieEnum === 'SEMIREMORCA' ||
+                  editVeh?.categorieEnum?.includes('REMORCA');
+                const currentVehContor = Number(editVeh?.valoareContorCurent || 0);
+                const parsedEditVal = editValoareContor.trim() !== '' ? Number(editValoareContor) : 0;
+                const isEditLower =
+                  !editIsTrailer &&
+                  Number.isFinite(parsedEditVal) &&
+                  parsedEditVal > 0 &&
+                  currentVehContor > 0 &&
+                  parsedEditVal < currentVehContor &&
+                  parsedEditVal !== Number(showEditModal.valoareContorLaExecutie || 0);
+
+                return (
+                  <div className="lg:col-span-7 lg:pl-4 grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
+                    {/* Descriere Lucrare / Observații */}
+                    <div className="xl:col-span-7 space-y-1.5">
+                      <label className="text-sapphire-900 font-black text-xs block">
+                        Descriere Lucrare / Observații Intervenție
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={editObservatii}
+                        onChange={(e) => setEditObservatii(e.target.value)}
+                        placeholder="ex: Schimb filtre și ulei, verificare frâne, constatare joc articulație dreapta..."
+                        className="w-full bg-morning-50/50 focus:bg-white border border-morning-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sapphire-400/40 focus:border-sapphire-400 placeholder:text-sage-400 transition resize-none"
+                      />
+                    </div>
+
+                    {/* Data deschidere deviz & exact dedesubt Index KM / Ore funcționare (mTH) opțional */}
+                    <div className="xl:col-span-5 space-y-2">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="editDataDeschidereInput"
+                          className="text-[11px] font-bold text-sage-700 flex items-center space-x-1"
+                        >
+                          <Calendar className="w-3.5 h-3.5 text-sapphire-500 shrink-0" />
+                          <span>Data deschidere deviz:</span>
+                        </label>
+                        <input
+                          id="editDataDeschidereInput"
+                          type="date"
+                          required
+                          value={editDataDeschidere}
+                          onChange={(e) => setEditDataDeschidere(e.target.value)}
+                          className="w-full bg-morning-100 border border-morning-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-sapphire-900 focus:outline-none focus:ring-2 focus:ring-sapphire-400/40 focus:border-sapphire-400"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <label
+                            htmlFor="editContorExecutieInput"
+                            className="text-[11px] font-bold text-sage-700 flex items-center space-x-1"
+                          >
+                            <Gauge className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>{isEditMth ? 'Ore funcționare (mTH):' : 'Index KM:'}</span>
+                            <span className="text-[10px] font-medium text-sage-500">(opțional)</span>
+                          </label>
+                          {editValoareContor !== '' && (
+                            <button
+                              type="button"
+                              onClick={() => setEditValoareContor('')}
+                              className="text-[10px] font-bold text-sage-500 hover:text-terracotta-600 transition cursor-pointer"
+                              title="Golește câmpul (nu se înregistrează valoare)"
+                            >
+                              Șterge
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            id="editContorExecutieInput"
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={editValoareContor}
+                            onChange={(e) => setEditValoareContor(e.target.value)}
+                            placeholder={isEditMth ? 'Opțional (ore mTH)' : 'Opțional (index KM)'}
+                            className={`w-full border rounded-lg pl-2.5 pr-11 py-1.5 text-xs font-mono font-bold placeholder:font-sans placeholder:font-medium placeholder:text-sage-400 focus:outline-none focus:ring-2 focus:ring-sapphire-400/40 focus:border-sapphire-400 ${
+                              isEditLower
+                                ? 'bg-amber-50 border-amber-400 text-amber-900'
+                                : 'bg-morning-100 border-morning-200 text-sapphire-900'
+                            }`}
+                          />
+                          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-extrabold text-sage-500 pointer-events-none">
+                            {editUnitLbl}
+                          </span>
+                        </div>
+                        {isEditLower && (
+                          <p className="text-[10px] text-amber-700 font-semibold leading-tight">
+                            Mai mic decât ultimul contor ({currentVehContor.toLocaleString('ro-RO')} {editUnitLbl}).
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <textarea
-                  rows={2}
-                  value={editObservatii}
-                  onChange={(e) => setEditObservatii(e.target.value)}
-                  placeholder="ex: Schimb filtre și ulei, verificare frâne, constatare joc articulație dreapta..."
-                  className="w-full bg-morning-50/50 focus:bg-white border border-morning-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sapphire-400/40 focus:border-sapphire-400 placeholder:text-sage-400 transition resize-none"
-                />
-              </div>
+                );
+              })()}
             </div>
 
             {/* 2. BARA RAPIDĂ DE ADĂUGARE PE DEVIZ */}
@@ -3211,7 +3348,7 @@ export default function ComenziLucruPage() {
                   Stare: <span className="uppercase">{showViewModal.stare}</span>
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Dată Emitere: {new Date(showViewModal.dataDeschidere).toLocaleDateString('ro-RO')}
+                  Data deschidere deviz: {new Date(showViewModal.dataDeschidere).toLocaleDateString('ro-RO')}
                 </p>
               </div>
             </div>
@@ -3240,7 +3377,7 @@ export default function ComenziLucruPage() {
                     ? `${Number(showViewModal.valoareContorLaExecutie).toLocaleString('ro-RO')} ${showViewModal.vehiculTipMasurare}`
                     : 'Nespecificat (neînregistrat)'}
                 </p>
-                <p><strong>Dată Finalizare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
+                <p><strong>Data finalizare lucrare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
               </div>
             </div>
 
@@ -3656,7 +3793,7 @@ export default function ComenziLucruPage() {
                 );
               })()}
 
-              {/* DATA DEVIZULUI (OBLIGATORIU — RETROACTIV, AZI SAU ÎN AVANS) */}
+              {/* DATA DESCHIDERE DEVIZ (OBLIGATORIU — RETROACTIV, AZI SAU ÎN AVANS) */}
               <div className="p-3 bg-morning-100 border border-morning-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div>
                   <label
@@ -3664,7 +3801,7 @@ export default function ComenziLucruPage() {
                     className="text-sapphire-900 font-extrabold flex items-center space-x-1.5 text-xs"
                   >
                     <Calendar className="w-4 h-4 text-sapphire-500" />
-                    <span>Data Devizului: <span className="text-terracotta-600">*</span></span>
+                    <span>Data deschidere deviz: <span className="text-terracotta-600">*</span></span>
                   </label>
                   <p className="text-[10px] text-sage-600 font-medium mt-0.5">
                     Poate fi data curentă, o dată retroactivă sau o dată viitoare (modificabilă și ulterior).
@@ -3757,8 +3894,15 @@ export default function ComenziLucruPage() {
 
                     <div className="p-3 bg-morning-100 border border-morning-200 rounded-2xl space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="text-sapphire-900 font-extrabold block text-xs">
-                          {isTrailer ? 'Index KM Cap Tractor la Execuție (Opțional):' : 'Index Contor (KM / mTH) la Execuție (Opțional):'}
+                        <label className="text-sapphire-900 font-extrabold flex items-center space-x-1.5 text-xs">
+                          <Gauge className="w-4 h-4 text-emerald-600" />
+                          <span>
+                            {isTrailer
+                              ? 'Index KM Cap Tractor la Execuție (Opțional):'
+                              : isMthUnit(selV?.tipMasurare)
+                              ? 'Ore funcționare actuale (mTH) (Opțional):'
+                              : 'Index KM actual (Opțional):'}
+                          </span>
                         </label>
                         {!isTrailer && currentContor > 0 && (
                           <button
@@ -3766,24 +3910,25 @@ export default function ComenziLucruPage() {
                             onClick={() => setValoareContorExecutie(String(currentContor))}
                             className="px-2 py-0.5 rounded-lg bg-sapphire-50 hover:bg-sapphire-100 border border-sapphire-200 text-[10px] font-bold text-sapphire-700 transition cursor-pointer"
                           >
-                            Preia contor ({Number(currentContor).toLocaleString('ro-RO')})
+                            Preia ultimul ({Number(currentContor).toLocaleString('ro-RO')} {isMthUnit(selV?.tipMasurare) ? 'mTH' : 'KM'})
                           </button>
                         )}
                       </div>
                       <input
                         type="number"
                         min="0"
+                        step="any"
                         value={valoareContorExecutie}
                         onChange={(e) => setValoareContorExecutie(e.target.value)}
-                        placeholder="0 (lăsați 0 sau gol pentru a nu înregistra KM)"
-                        className={`w-full border rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold text-sm ${
+                        placeholder="Opțional — lăsați gol dacă nu doriți să înregistrați valoare"
+                        className={`w-full border rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold text-sm placeholder:font-sans placeholder:font-medium placeholder:text-sage-400 ${
                           isLower ? 'bg-amber-50 border-amber-400 text-amber-900' : 'bg-white border-morning-200'
                         }`}
                       />
                       <p className="text-[10px] text-sage-600 font-medium">
                         {isTrailer
-                          ? '• Opțional: dacă lăsați 0, comanda se deschide fără înregistrare de kilometraj.'
-                          : '• Dacă lăsați 0 (sau gol), nu se înregistrează index KM. Ultimul contor înregistrat: '}
+                          ? '• Opțional: dacă lăsați gol, comanda se deschide fără înregistrare de kilometraj.'
+                          : '• Dacă lăsați gol, nu se înregistrează nicio valoare de contor. Ultimul înregistrat: '}
                         {!isTrailer && (
                           <span className="font-extrabold text-sapphire-700">
                             {Number(currentContor || 0).toLocaleString('ro-RO')} {selV?.tipMasurare || 'KM/mTH'}
@@ -3905,7 +4050,7 @@ export default function ComenziLucruPage() {
             <form onSubmit={handleSaveQuickDate} className="space-y-4 text-xs">
               <div>
                 <label className="text-sage-700 block mb-1 font-bold">
-                  Data Devizului (Deschidere): <span className="text-terracotta-600">*</span>
+                  Data deschidere deviz: <span className="text-terracotta-600">*</span>
                 </label>
                 <input
                   type="date"
@@ -3919,7 +4064,7 @@ export default function ComenziLucruPage() {
               {editingDateComanda.stare === 'FINALIZAT' && (
                 <div>
                   <label className="text-sage-700 block mb-1 font-bold">
-                    Data Finalizării:
+                    Data finalizare lucrare:
                   </label>
                   <input
                     type="date"
@@ -3947,6 +4092,133 @@ export default function ComenziLucruPage() {
                   className="px-5 py-2 rounded-xl bg-sapphire-600 hover:bg-sapphire-700 text-white font-bold shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {isSavingDateOnly ? 'Se salvează...' : 'Salvează Data'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmare Finalizare Comandă de Lucru (cu Data finalizare lucrare) */}
+      {finalizeModalTarget && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isConfirmingFinalize) setFinalizeModalTarget(null);
+          }}
+        >
+          <div
+            className="pleasant-card bg-white p-6 rounded-2xl w-full max-w-md space-y-4 shadow-2xl border border-emerald-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between border-b border-morning-200 pb-3 gap-3">
+              <div className="flex items-start space-x-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 shrink-0 mt-0.5">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold text-sapphire-900">
+                    {finalizeModalTarget.mode === 'SAVE_AND_FINALIZE'
+                      ? 'Salvare & Finalizare Lucrare'
+                      : 'Finalizare Comandă de Lucru'}
+                  </h3>
+                  <p className="text-[11px] text-sage-600 font-semibold mt-0.5 truncate">
+                    {finalizeModalTarget.numarComanda} · {finalizeModalTarget.vehiculLabel}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isConfirmingFinalize}
+                onClick={() => setFinalizeModalTarget(null)}
+                className="text-sage-500 hover:text-sapphire-900 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmFinalizeModal} className="space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-morning-100 border border-morning-200 space-y-1.5 text-[11px] text-slate-700">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sage-600 font-semibold">Data deschidere deviz:</span>
+                  <span className="font-mono font-extrabold text-sapphire-900">
+                    {finalizeModalTarget.dataDeschidere
+                      ? new Date(`${finalizeModalTarget.dataDeschidere}T12:00:00`).toLocaleDateString('ro-RO')
+                      : 'Nespecificată'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sage-600 font-semibold">Contor la execuție:</span>
+                  <span className="font-mono font-bold text-sapphire-900">
+                    {finalizeModalTarget.contorValue > 0
+                      ? `${finalizeModalTarget.contorValue.toLocaleString('ro-RO')} ${finalizeModalTarget.contorUnit}`
+                      : 'Necompletat (nu se înregistrează)'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="finalizeModalDateInput"
+                  className="text-sapphire-900 font-extrabold flex items-center space-x-1.5 text-xs"
+                >
+                  <Calendar className="w-4 h-4 text-emerald-600" />
+                  <span>Data finalizare lucrare: <span className="text-terracotta-600">*</span></span>
+                </label>
+                <input
+                  id="finalizeModalDateInput"
+                  type="date"
+                  required
+                  autoFocus
+                  value={finalizeModalDate}
+                  onChange={(e) => setFinalizeModalDate(e.target.value)}
+                  className="w-full bg-morning-100 border border-emerald-300 rounded-xl px-3 py-2.5 text-sm font-mono font-extrabold text-sapphire-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+                {finalizeModalTarget.dataDeschidere &&
+                  finalizeModalDate &&
+                  finalizeModalDate < finalizeModalTarget.dataDeschidere && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-semibold">
+                      Atenție: Data finalizării este anterioară datei deschiderii devizului (
+                      {new Date(`${finalizeModalTarget.dataDeschidere}T12:00:00`).toLocaleDateString('ro-RO')}).
+                    </p>
+                  )}
+              </div>
+
+              <ul className="space-y-1 text-[11px] text-sage-700 pl-1">
+                <li>• Piesele din stoc se scad automat conform metodei FIFO.</li>
+                <li>• Comanda primește starea <strong>FINALIZAT</strong> cu data selectată mai sus.</li>
+                <li>• Se actualizează costurile de mentenanță și normele de ulei/filtre.</li>
+              </ul>
+
+              <div className="flex justify-end space-x-2 pt-3 border-t border-morning-200">
+                <button
+                  type="button"
+                  disabled={isConfirmingFinalize}
+                  onClick={() => setFinalizeModalTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-morning-200 hover:bg-morning-300 text-slate-700 font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Anulează
+                </button>
+                <button
+                  type="submit"
+                  disabled={isConfirmingFinalize || !finalizeModalDate}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-sm shadow-emerald-600/20 disabled:opacity-50 flex items-center space-x-1.5 cursor-pointer"
+                >
+                  {isConfirmingFinalize ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Se finalizează...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {finalizeModalTarget.mode === 'SAVE_AND_FINALIZE'
+                          ? 'Da, salvează și finalizează'
+                          : 'Da, finalizează comanda'}
+                      </span>
+                    </>
+                  )}
                 </button>
               </div>
             </form>

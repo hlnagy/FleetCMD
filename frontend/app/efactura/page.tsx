@@ -957,10 +957,6 @@ function EFacturaContent() {
         } else if (veh.length > 0) {
           setSelectedVehiculId((prev) => prev || veh[0].id);
         }
-        if (veh.length > 0) {
-          const targetV = veh.find((v: any) => v.id === selectedVehiculId) || veh[0];
-          if (targetV && targetV.valoareContorCurent) setValoareContorDirectText(String(targetV.valoareContorCurent));
-        }
         if (mec.length > 0) {
           setSelectedMecaniciList((prev) => (prev.length > 0 ? prev : [mec[0].nume]));
         }
@@ -1926,12 +1922,7 @@ function EFacturaContent() {
 
   const handleSelectVehiculDirect = (vId: string) => {
     setSelectedVehiculId(vId);
-    const v = vehiculeFlota.find((veh) => veh.id === vId);
-    if (v) {
-      setValoareContorDirectText(v.valoareContorCurent ? String(v.valoareContorCurent) : '');
-    } else {
-      setValoareContorDirectText('');
-    }
+    setValoareContorDirectText('');
     const openOrders = comenziDeschiseFlota.filter((c) => c.vehiculId === vId);
     if (openOrders.length > 0) {
       setSelectedComandaLucruId(openOrders[0].id);
