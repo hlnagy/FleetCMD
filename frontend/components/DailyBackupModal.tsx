@@ -64,6 +64,8 @@ export default function DailyBackupModal() {
   const [pickerSupported, setPickerSupported] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCheckAtRef = useRef<number>(0);
+  const isRunningRef = useRef<boolean>(false);
 
   const loadFolderSetting = useCallback(async () => {
     setPickerSupported(isDirectoryPickerSupported());
@@ -86,12 +88,17 @@ export default function DailyBackupModal() {
     return false;
   }, []);
 
-  const checkDailyBackupStatus = useCallback(async () => {
+  const checkDailyBackupStatus = useCallback(async (force = false) => {
     if (!user || !isAdmin) return;
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
     try {
       const res = await authFetch(`${API_BASE_URL}/backup/daily-status`);
       if (!res.ok) return;
       const data: DailyStatusResponse = await res.json();
+      lastCheckAtRef.current = Date.now();
+      isRunningRef.current = Boolean(data.isRunning);
       setStatusData(data);
 
       const isFailed = data.todayBackup?.status === 'FAILED';
@@ -106,8 +113,10 @@ export default function DailyBackupModal() {
       if (data.isRunning) {
         if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
         pollTimerRef.current = setTimeout(() => {
-          void checkDailyBackupStatus();
-        }, 2500);
+          if (document.visibilityState === 'visible') {
+            void checkDailyBackupStatus();
+          }
+        }, 5000);
       }
     } catch {
       // silent background check
@@ -121,14 +130,20 @@ export default function DailyBackupModal() {
     }
 
     void loadFolderSetting();
-    void checkDailyBackupStatus();
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void checkDailyBackupStatus();
+    }
 
     const intervalId = setInterval(() => {
-      void checkDailyBackupStatus();
+      if (document.visibilityState === 'visible') {
+        void checkDailyBackupStatus();
+      }
     }, 30 * 60 * 1000);
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'visible') return;
+      const minGapMs = isRunningRef.current ? 5000 : 10 * 60 * 1000;
+      if (Date.now() - lastCheckAtRef.current >= minGapMs) {
         void checkDailyBackupStatus();
       }
     };

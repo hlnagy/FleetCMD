@@ -366,6 +366,29 @@ export class VehiculeService {
     }
   }
 
+  async getAllVehiculeLight(categorie?: string) {
+    const where: any = {};
+    if (categorie) {
+      where.categorieEnum = categorie;
+    }
+    return this.prisma.vehicul.findMany({
+      where,
+      select: {
+        id: true,
+        numarIntern: true,
+        numarInmatriculare: true,
+        marca: true,
+        model: true,
+        categorieEnum: true,
+        tipMasurare: true,
+        valoareContorCurent: true,
+        oreFunctionareCurent: true,
+        stare: true,
+      },
+      orderBy: { numarIntern: 'asc' },
+    });
+  }
+
   async getAllVehicule(categorie?: string) {
     const where: any = {};
     if (categorie) {

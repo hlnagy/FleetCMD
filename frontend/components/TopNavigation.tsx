@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
@@ -15,6 +15,15 @@ import { useAuth } from '../lib/AuthContext';
 import { useTheme } from '../lib/ThemeContext';
 import { useTabWorkspace } from '../lib/TabWorkspaceContext';
 import { buildCurrentHref, isOpenInBackgroundTab, matchesNavHref } from '../lib/navMatching';
+import {
+  fetchLightVehiclesCached,
+  isSyncRunningStatus,
+  LightVehicleSearchItem,
+} from '../lib/navbarDataCache';
+
+const ALERTS_POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes (only when tab is visible)
+const ALERTS_VISIBILITY_THROTTLE_MS = 2 * 60 * 1000; // 2 minutes min gap on tab focus
+const SYNC_ACTIVE_POLL_INTERVAL_MS = 10 * 1000; // 10 seconds ONLY while ANAF sync is running
 
 interface NavGroup {
   name: string;
@@ -102,21 +111,24 @@ export default function TopNavigation() {
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  // Search state
+  // Search state (lazy-loaded on focus/search with 10-min memory cache)
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [vehicule, setVehicule] = useState<any[]>([]);
+  const [vehicule, setVehicule] = useState<LightVehicleSearchItem[]>([]);
+  const [loadingVehicule, setLoadingVehicule] = useState(false);
 
   // Notifications state
   const [numAlerte, setNumAlerte] = useState(0);
   const [alerteList, setAlerteList] = useState<any[]>([]);
+  const [refreshingAlerte, setRefreshingAlerte] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'TOATE' | 'STOC' | 'MENTENANTA' | 'DOCUMENTE'>('TOATE');
+  const lastAlertsFetchRef = useRef<number>(0);
 
   // User menu state
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
-  // Global sync status
+  // Global sync status (checked once on mount; polled every 10s ONLY while running)
   const [globalSyncStatus, setGlobalSyncStatus] = useState<any>(null);
 
   const activeTabObj = useMemo(
@@ -151,7 +163,11 @@ export default function TopNavigation() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const fetchAlerte = async () => {
+  const fetchAlerte = useCallback(async (force = false) => {
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
+    setRefreshingAlerte(true);
     try {
       const resAlerte = await fetch(`${API_BASE_URL}/anomalii/alerte-centralizate`);
       if (resAlerte.ok) {
@@ -159,30 +175,95 @@ export default function TopNavigation() {
         const list = Array.isArray(alerte) ? alerte : [];
         setAlerteList(list);
         setNumAlerte(list.length);
+        lastAlertsFetchRef.current = Date.now();
       }
+    } catch (e) {
+      console.log('Error fetching navbar alerts', e);
+    } finally {
+      setRefreshingAlerte(false);
+    }
+  }, []);
 
-      const resVeh = await fetch(`${API_BASE_URL}/vehicule`);
-      if (resVeh.ok) {
-        const vData = await resVeh.json();
-        setVehicule(Array.isArray(vData) ? vData : (vData?.data || []));
-      }
-
+  const fetchSyncStatus = useCallback(async (force = false) => {
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
+    try {
       const resSync = await fetch(`${API_BASE_URL}/efactura/sync/status`);
       if (resSync.ok) {
         const sData = await resSync.json();
         setGlobalSyncStatus(sData);
       }
     } catch (e) {
-      console.log('Error fetching navbar data', e);
+      console.log('Error fetching sync status', e);
     }
-  };
+  }, []);
 
+  const ensureVehiclesLoaded = useCallback(async () => {
+    setLoadingVehicule(true);
+    try {
+      const list = await fetchLightVehiclesCached();
+      setVehicule(list);
+    } finally {
+      setLoadingVehicule(false);
+    }
+  }, []);
+
+  // 1. Alerts: initial fetch (if visible) + 5-min visibility-gated interval + 2-min throttled visibilitychange
   useEffect(() => {
     if (isCombustibilOnly) return;
-    fetchAlerte();
-    const interval = setInterval(fetchAlerte, 4000);
-    return () => clearInterval(interval);
-  }, [isCombustibilOnly]);
+
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void fetchAlerte();
+    }
+
+    const alertsInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchAlerte();
+      }
+    }, ALERTS_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastAlertsFetchRef.current >= ALERTS_VISIBILITY_THROTTLE_MS) {
+        void fetchAlerte();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(alertsInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isCombustibilOnly, fetchAlerte]);
+
+  // 2. ANAF Sync Status: check ONCE on mount + react to manual sync-start events (no idle polling!)
+  useEffect(() => {
+    if (isCombustibilOnly || user?.rol === 'VIEWER') return;
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void fetchSyncStatus();
+    }
+
+    const onSyncStarted = () => {
+      void fetchSyncStatus(true);
+    };
+    window.addEventListener('fleetcmd:sync-started', onSyncStarted);
+    return () => window.removeEventListener('fleetcmd:sync-started', onSyncStarted);
+  }, [isCombustibilOnly, user?.rol, fetchSyncStatus]);
+
+  // 3. Conditional 10s polling ONLY while ANAF sync is actively running and tab is visible
+  const isGlobalSyncActive = isSyncRunningStatus(globalSyncStatus);
+  useEffect(() => {
+    if (isCombustibilOnly || !isGlobalSyncActive) return;
+
+    const syncInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchSyncStatus();
+      }
+    }, SYNC_ACTIVE_POLL_INTERVAL_MS);
+
+    return () => clearInterval(syncInterval);
+  }, [isCombustibilOnly, isGlobalSyncActive, fetchSyncStatus]);
 
   const searchResults = searchQuery.trim()
     ? vehicule.filter(
@@ -455,9 +536,13 @@ export default function TopNavigation() {
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
                   setIsSearchOpen(true);
+                  if (vehicule.length === 0) void ensureVehiclesLoaded();
                 }}
-                onFocus={() => setIsSearchOpen(true)}
-                placeholder="Caută utilaj..."
+                onFocus={() => {
+                  setIsSearchOpen(true);
+                  void ensureVehiclesLoaded();
+                }}
+                placeholder={loadingVehicule ? 'Se încarcă...' : 'Caută utilaj...'}
                 className="w-28 sm:w-44 bg-morning-100 dark:bg-slate-800 border border-morning-200 dark:border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs font-semibold text-sapphire-900 dark:text-white placeholder-sage-400 focus:w-56 focus:bg-white dark:focus:bg-slate-900 transition-all duration-200"
               />
             </div>
@@ -501,7 +586,7 @@ export default function TopNavigation() {
           </div>
 
           {/* GLOBAL ANAF SYNC BADGE */}
-          {globalSyncStatus?.inProgress && (
+          {isGlobalSyncActive && (
             <button
               type="button"
               onClick={() => openTab({ href: '/', title: 'ANAF e-Factura', iconName: 'FileText' })}
@@ -560,13 +645,25 @@ export default function TopNavigation() {
                         {numAlerte}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsNotificationsOpen(false)}
-                      className="text-sage-400 hover:text-sapphire-900 dark:hover:text-white text-xs cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        disabled={refreshingAlerte}
+                        onClick={() => void fetchAlerte(true)}
+                        title="Actualizează alertele acum"
+                        aria-label="Actualizează alertele acum"
+                        className="p-1 rounded-lg text-sage-500 hover:text-sapphire-900 dark:hover:text-white hover:bg-morning-200/70 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingAlerte ? 'animate-spin text-sapphire-600 dark:text-cyan-400' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsNotificationsOpen(false)}
+                        className="p-1 rounded-lg text-sage-400 hover:text-sapphire-900 dark:hover:text-white text-xs cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Filtre */}

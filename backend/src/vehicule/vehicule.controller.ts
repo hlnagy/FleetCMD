@@ -27,7 +27,10 @@ export class VehiculeController {
   }
 
   @Get()
-  getAllVehicule(@Query('categorie') categorie?: string) {
+  getAllVehicule(@Query('categorie') categorie?: string, @Query('light') light?: string) {
+    if (light === 'true' || light === '1') {
+      return this.vehiculeService.getAllVehiculeLight(categorie);
+    }
     return this.vehiculeService.getAllVehicule(categorie);
   }
 

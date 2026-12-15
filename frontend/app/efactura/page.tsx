@@ -389,6 +389,16 @@ function EFacturaContent() {
   const [loading, setLoading] = useState(() => !efacturaCache.facturi || efacturaCache.facturi.length === 0);
   const [syncing, setSyncing] = useState(false);
   const [selectedZile, setSelectedZile] = useState(60);
+  const syncPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (syncPollIntervalRef.current) {
+        clearInterval(syncPollIntervalRef.current);
+        syncPollIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   // STARE PENTRU RECEPȚIE MANUALĂ & ISTORIC FACTURI
   const MANUAL_INVOICE_STORAGE_KEY = 'fleetcmd_manual_reception_last_invoice';
@@ -898,24 +908,34 @@ function EFacturaContent() {
       if (resSync.ok) {
         const sData = await resSync.json();
         setSyncStatusData(sData);
-        if (sData.inProgress) {
+        if (sData.inProgress || sData.isRunning) {
           setSyncing(true);
-          const pollInterval = setInterval(async () => {
+          if (syncPollIntervalRef.current) clearInterval(syncPollIntervalRef.current);
+          syncPollIntervalRef.current = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
             try {
               const statusRes = await authFetch(`${API_BASE_URL}/efactura/sync/status`);
               if (statusRes.ok) {
                 const polled = await statusRes.json();
                 setSyncStatusData(polled);
-                if (!polled.inProgress) {
-                  clearInterval(pollInterval);
+                if (!polled.inProgress && !polled.isRunning) {
+                  if (syncPollIntervalRef.current) {
+                    clearInterval(syncPollIntervalRef.current);
+                    syncPollIntervalRef.current = null;
+                  }
                   setSyncing(false);
                   fetchData(true);
                 }
               }
             } catch (e) {
               console.error('Eroare polling status sync:', e);
+              if (syncPollIntervalRef.current) {
+                clearInterval(syncPollIntervalRef.current);
+                syncPollIntervalRef.current = null;
+              }
+              setSyncing(false);
             }
-          }, 2000);
+          }, 5000);
         } else if (resConfig.ok && efacturaCache.config?.stareCronAuto) {
           // AUTO-SYNC INTELIGENT
           const cfg = efacturaCache.config;
@@ -1219,16 +1239,24 @@ function EFacturaContent() {
       });
 
       if (res.ok) {
-        const data = await res.json();
-        // Poll status every 2 seconds until complete
-        const pollInterval = setInterval(async () => {
+        await res.json();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('fleetcmd:sync-started'));
+        }
+        // Poll status every 5 seconds while tab is visible until sync finishes
+        if (syncPollIntervalRef.current) clearInterval(syncPollIntervalRef.current);
+        syncPollIntervalRef.current = setInterval(async () => {
+          if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
           try {
             const statusRes = await authFetch(`${API_BASE_URL}/efactura/sync/status`);
             if (statusRes.ok) {
               const sData = await statusRes.json();
               setSyncStatusData(sData);
-              if (!sData.inProgress) {
-                clearInterval(pollInterval);
+              if (!sData.inProgress && !sData.isRunning) {
+                if (syncPollIntervalRef.current) {
+                  clearInterval(syncPollIntervalRef.current);
+                  syncPollIntervalRef.current = null;
+                }
                 setSyncing(false);
                 fetchData();
                 if (sData.errorMessage) {
@@ -1238,8 +1266,13 @@ function EFacturaContent() {
             }
           } catch (e) {
             console.error('Eroare polling status sync:', e);
+            if (syncPollIntervalRef.current) {
+              clearInterval(syncPollIntervalRef.current);
+              syncPollIntervalRef.current = null;
+            }
+            setSyncing(false);
           }
-        }, 2000);
+        }, 5000);
       } else {
         const errMsg = await extractApiErrorMessage(res, 'Eroare la sincronizarea ANAF.');
         alert(`Eroare Sincronizare: ${errMsg}`);

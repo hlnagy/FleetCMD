@@ -61,6 +61,16 @@ function SetariContent() {
   const [categorii, setCategorii] = useState<any[]>([]);
   const [reguli, setReguli] = useState<any[]>([]);
   const [alertePersonalizate, setAlertePersonalizate] = useState<any[]>([]);
+  const efacturaPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (efacturaPollRef.current) {
+        clearInterval(efacturaPollRef.current);
+        efacturaPollRef.current = null;
+      }
+    };
+  }, []);
 
   // SEARCH STATES
   const [searchVehicule, setSearchVehicule] = useState('');
@@ -498,24 +508,35 @@ function SetariContent() {
         body: JSON.stringify({ zile: 60 }),
       });
       if (res.ok) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('fleetcmd:sync-started'));
+        }
         alert('Sincronizarea ANAF SPV a fost lansată în fundal.');
-        const poll = setInterval(async () => {
+        if (efacturaPollRef.current) clearInterval(efacturaPollRef.current);
+        efacturaPollRef.current = setInterval(async () => {
+          if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
           try {
             const sRes = await authFetch(`${API_BASE_URL}/efactura/sync/status`);
             if (sRes.ok) {
               const sData = await sRes.json();
               setEfacturaSyncStatus(sData);
-              if (!sData.inProgress) {
-                clearInterval(poll);
+              if (!sData.inProgress && !sData.isRunning) {
+                if (efacturaPollRef.current) {
+                  clearInterval(efacturaPollRef.current);
+                  efacturaPollRef.current = null;
+                }
                 setEfacturaSyncing(false);
                 fetchEfacturaConfig();
               }
             }
           } catch (err) {
-            clearInterval(poll);
+            if (efacturaPollRef.current) {
+              clearInterval(efacturaPollRef.current);
+              efacturaPollRef.current = null;
+            }
             setEfacturaSyncing(false);
           }
-        }, 2000);
+        }, 5000);
       } else {
         const err = await res.json();
         alert(`Eroare sincronizare: ${err.message}`);

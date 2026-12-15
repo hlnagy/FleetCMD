@@ -41,6 +41,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         const isBackendRequest =
           urlStr.startsWith(API_BASE_URL) ||
           urlStr.includes('/api/backend') ||
+          urlStr.includes('fleet-cmd-fson.vercel.app') ||
           urlStr.includes('localhost:3001') ||
           urlStr.includes('127.0.0.1:3001') ||
           urlStr.includes('fleetcmd.onrender.com');

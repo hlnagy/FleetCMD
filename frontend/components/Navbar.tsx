@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import {
   Bell, ShieldAlert, User, Search, Wrench, Truck, PackageCheck,
@@ -11,6 +11,15 @@ import { API_BASE_URL } from '../lib/api';
 import { useSidebar } from '../lib/SidebarContext';
 import { useAuth } from '../lib/AuthContext';
 import { useTheme } from '../lib/ThemeContext';
+import {
+  fetchLightVehiclesCached,
+  isSyncRunningStatus,
+  LightVehicleSearchItem,
+} from '../lib/navbarDataCache';
+
+const ALERTS_POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes (only when tab is visible)
+const ALERTS_VISIBILITY_THROTTLE_MS = 2 * 60 * 1000; // 2 minutes min gap on tab focus
+const SYNC_ACTIVE_POLL_INTERVAL_MS = 10 * 1000; // 10 seconds ONLY while ANAF sync is running
 
 export default function Navbar() {
   const { toggle } = useSidebar();
@@ -19,14 +28,20 @@ export default function Navbar() {
   const [searchQuery, setSearchQuery] = useState('');
   const [numAlerte, setNumAlerte] = useState(0);
   const [alerteList, setAlerteList] = useState<any[]>([]);
-  const [vehicule, setVehicule] = useState<any[]>([]);
+  const [refreshingAlerte, setRefreshingAlerte] = useState(false);
+  const [vehicule, setVehicule] = useState<LightVehicleSearchItem[]>([]);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'TOATE' | 'STOC' | 'MENTENANTA' | 'DOCUMENTE'>('TOATE');
   const [globalSyncStatus, setGlobalSyncStatus] = useState<any>(null);
+  const lastAlertsFetchRef = useRef<number>(0);
 
-  const fetchAlerte = async () => {
+  const fetchAlerte = useCallback(async (force = false) => {
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
+    setRefreshingAlerte(true);
     try {
       const resAlerte = await fetch(`${API_BASE_URL}/anomalii/alerte-centralizate`);
       if (resAlerte.ok) {
@@ -34,29 +49,82 @@ export default function Navbar() {
         const list = Array.isArray(alerte) ? alerte : [];
         setAlerteList(list);
         setNumAlerte(list.length);
+        lastAlertsFetchRef.current = Date.now();
       }
+    } catch (e) {
+      console.log('Error fetching navbar alerts', e);
+    } finally {
+      setRefreshingAlerte(false);
+    }
+  }, []);
 
-      const resVeh = await fetch(`${API_BASE_URL}/vehicule`);
-      if (resVeh.ok) {
-        const vData = await resVeh.json();
-        setVehicule(Array.isArray(vData) ? vData : (vData?.data || []));
-      }
-
+  const fetchSyncStatus = useCallback(async (force = false) => {
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
+    try {
       const resSync = await fetch(`${API_BASE_URL}/efactura/sync/status`);
       if (resSync.ok) {
         const sData = await resSync.json();
         setGlobalSyncStatus(sData);
       }
     } catch (e) {
-      console.log('Error fetching navbar data', e);
+      console.log('Error fetching sync status', e);
     }
-  };
+  }, []);
+
+  const ensureVehiclesLoaded = useCallback(async () => {
+    const list = await fetchLightVehiclesCached();
+    setVehicule(list);
+  }, []);
 
   useEffect(() => {
-    fetchAlerte();
-    const interval = setInterval(fetchAlerte, 4000); // Polling la fiecare 4 secunde
-    return () => clearInterval(interval);
-  }, []);
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void fetchAlerte();
+    }
+
+    const alertsInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchAlerte();
+      }
+    }, ALERTS_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastAlertsFetchRef.current >= ALERTS_VISIBILITY_THROTTLE_MS) {
+        void fetchAlerte();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(alertsInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [fetchAlerte]);
+
+  useEffect(() => {
+    if (user?.rol === 'VIEWER') return;
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void fetchSyncStatus();
+    }
+    const onSyncStarted = () => {
+      void fetchSyncStatus(true);
+    };
+    window.addEventListener('fleetcmd:sync-started', onSyncStarted);
+    return () => window.removeEventListener('fleetcmd:sync-started', onSyncStarted);
+  }, [user?.rol, fetchSyncStatus]);
+
+  const isGlobalSyncActive = isSyncRunningStatus(globalSyncStatus);
+  useEffect(() => {
+    if (!isGlobalSyncActive) return;
+    const syncInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchSyncStatus();
+      }
+    }, SYNC_ACTIVE_POLL_INTERVAL_MS);
+    return () => clearInterval(syncInterval);
+  }, [isGlobalSyncActive, fetchSyncStatus]);
 
   const searchResults = searchQuery.trim()
     ? vehicule.filter(
@@ -101,8 +169,12 @@ export default function Navbar() {
             onChange={(e) => {
               setSearchQuery(e.target.value);
               setIsSearchOpen(true);
+              if (vehicule.length === 0) void ensureVehiclesLoaded();
             }}
-            onFocus={() => setIsSearchOpen(true)}
+            onFocus={() => {
+              setIsSearchOpen(true);
+              void ensureVehiclesLoaded();
+            }}
             placeholder="Căutare utilaj (ex: CAM-03, UTIL-01, VOLVO)..."
             className="w-full bg-morning-100 border border-morning-200 rounded-xl pl-9 pr-4 py-2 text-xs font-semibold text-sapphire-900 placeholder-sage-500 focus:outline-none focus:border-sapphire-500 focus:bg-white transition"
           />
@@ -151,7 +223,7 @@ export default function Navbar() {
       {/* DREAPTA: NOTIFICĂRI & PROFIL USER */}
       <div className="flex items-center space-x-3">
         {/* GLOBAL ANAF SYNC BADGE */}
-        {globalSyncStatus?.inProgress && (
+        {isGlobalSyncActive && (
           <Link
             href="/efactura?tab=efactura"
             className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-sapphire-50 border border-sapphire-300 text-sapphire-800 hover:bg-sapphire-100 transition shadow-xs animate-pulse"
@@ -225,12 +297,25 @@ export default function Navbar() {
                       {numAlerte}
                     </span>
                   </div>
-                  <button
-                    onClick={() => setIsNotificationsOpen(false)}
-                    className="text-sage-400 hover:text-sapphire-900 text-xs font-bold p-1 rounded-lg hover:bg-morning-200"
-                  >
-                    
-                  </button>
+                  <div className="flex items-center space-x-1">
+                    <button
+                      type="button"
+                      disabled={refreshingAlerte}
+                      onClick={() => void fetchAlerte(true)}
+                      title="Actualizează alertele acum"
+                      aria-label="Actualizează alertele acum"
+                      className="text-sage-500 hover:text-sapphire-900 p-1 rounded-lg hover:bg-morning-200 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingAlerte ? 'animate-spin text-sapphire-600' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsNotificationsOpen(false)}
+                      className="text-sage-400 hover:text-sapphire-900 text-xs font-bold p-1 rounded-lg hover:bg-morning-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Filtre Categorie Tip Facebook */}
