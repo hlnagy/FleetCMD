@@ -13,6 +13,7 @@ import VehicleSelector from '@/components/VehicleSelector';
 import SearchableCombobox, { ComboboxOption } from '@/components/SearchableCombobox';
 import FilterableSelect from '@/components/FilterableSelect';
 import FluidStatusMatrix from '@/components/FluidStatusMatrix';
+import ContorValue from '@/components/ContorValue';
 import { getCategoryColor } from '@/lib/categoryColors';
 import { showConfirm } from '@/lib/swal';
 import {
@@ -2465,8 +2466,18 @@ export default function FluidePage() {
                                       Schimb: {new Date(f.ultimulSchimbData).toLocaleDateString('ro-RO')} ({f.intervalLuni} luni)
                                     </div>
                                   ) : (
-                                    <div className="font-bold text-sapphire-900">
-                                      {Number(f.ultimulSchimbContor || 0).toLocaleString('ro-RO')} → {Number(f.currentContor ?? f.valoareContorCurent ?? 0).toLocaleString('ro-RO')} {unit}
+                                    <div className="font-bold text-sapphire-900 flex items-center flex-wrap gap-1">
+                                      <ContorValue
+                                        value={f.ultimulSchimbContor}
+                                        unit={unit}
+                                        sursa={f.ultimulSchimbSursaContor}
+                                        detalii={f.ultimulSchimbSursaDetalii}
+                                        showUnit={false}
+                                      />
+                                      <span className="text-sage-500">→</span>
+                                      <span>
+                                        {Number(f.currentContor ?? f.valoareContorCurent ?? 0).toLocaleString('ro-RO')} {unit}
+                                      </span>
                                     </div>
                                   )}
                                   <div className="text-sage-600">
@@ -2876,7 +2887,12 @@ export default function FluidePage() {
                           )}
                         </td>
                         <td className="p-3 text-right font-mono whitespace-nowrap">
-                          {Number(c.valoareContor || 0) > 0 ? `${Number(c.valoareContor).toLocaleString('ro-RO')} ${unit}` : '—'}
+                          <ContorValue
+                            value={c.valoareContor}
+                            unit={unit}
+                            sursa={c.sursaContor}
+                            detalii={c.sursaContorDetalii}
+                          />
                         </td>
                         <td className="p-3">
                           <div className="font-semibold text-sapphire-900">{c.mecanic}</div>

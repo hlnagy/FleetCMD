@@ -2,6 +2,12 @@ import { Injectable, Logger, BadRequestException, NotFoundException, OnModuleIni
 import { PrismaService } from '../prisma/prisma.service';
 import { syncFluidCompletariForComanda } from '../common/fluid.utils';
 import {
+  normalizeTipContor,
+  recalculateInterpolatedCountersForVehicle,
+  resolveCounterForVehicleAtDate,
+  SursaContor,
+} from '../common/contor-interpolation.utils';
+import {
   isTireItem,
   hasExplicitTireDimension as sharedHasExplicitTireDimension,
   parseTireDimensiune,
@@ -2782,19 +2788,28 @@ export class EFacturaService implements OnModuleInit {
         const dataComandaDeschidere = data.dataComanda ? new Date(data.dataComanda) : new Date();
         const observatiiText = data.observatii || `Achiziție piese direct de pe factură ${numarFactura} (${furnizorNume}) - ${item.descrierePiesa}`;
 
-        // Actualizare contor vehicul doar dacă este specificat și mai mare ca 0
+        // Actualizare contor vehicul DOAR dacă este introdus explicit manual (> 0)
+        const primaryTip = normalizeTipContor(vehicul.tipMasurare);
+        const dataFinalizareNoua = data.autoFinalize ? new Date() : null;
+        let finalContorVal = contorExec;
+        let finalSursaContor: SursaContor = 'MANUAL';
+        let finalSursaDetalii: string | null = null;
+
         if (contorExec > 0) {
-          await this.prisma.vehicul.update({
-            where: { id: targetVehiculId },
-            data: {
-              valoareContorCurent: Math.max(vehicul.valoareContorCurent, contorExec),
-              dataInregistrareContor: dataComandaDeschidere,
-            },
-          });
+          if (contorExec >= Number(vehicul.valoareContorCurent || 0)) {
+            await this.prisma.vehicul.update({
+              where: { id: targetVehiculId },
+              data: {
+                valoareContorCurent: contorExec,
+                dataInregistrareContor: dataComandaDeschidere,
+              },
+            });
+          }
 
           await this.prisma.istoricContorVehicul.create({
             data: {
               vehiculId: targetVehiculId,
+              tipContor: primaryTip,
               valoareContor: contorExec,
               dataInregistrare: dataComandaDeschidere,
               sursa: 'SERVICE',
@@ -2802,6 +2817,17 @@ export class EFacturaService implements OnModuleInit {
               observatii: `Deschidere Comandă de Lucru ${numarComandaLucru} de pe Factură (${numarFactura})`,
             },
           });
+        } else {
+          const refDateEst = dataFinalizareNoua || dataComandaDeschidere;
+          const est = await resolveCounterForVehicleAtDate(
+            this.prisma,
+            targetVehiculId,
+            refDateEst,
+            primaryTip,
+          );
+          finalContorVal = est.valoare;
+          finalSursaContor = est.sursaContor;
+          finalSursaDetalii = est.detalii;
         }
 
         const nouaComanda = await this.prisma.comandaLucru.create({
@@ -2810,10 +2836,12 @@ export class EFacturaService implements OnModuleInit {
             vehiculId: targetVehiculId,
             mecanicResponsabil: mecanicString,
             observatii: observatiiText,
-            valoareContorLaExecutie: contorExec,
+            valoareContorLaExecutie: finalContorVal,
+            sursaContor: finalSursaContor,
+            sursaContorDetalii: finalSursaDetalii,
             stare: data.autoFinalize ? 'FINALIZAT' : 'IN_LUCRU',
             dataDeschidere: dataComandaDeschidere,
-            dataFinalizare: data.autoFinalize ? new Date() : null,
+            dataFinalizare: dataFinalizareNoua,
             elementeComanda: {
               create: [
                 {
@@ -2835,6 +2863,10 @@ export class EFacturaService implements OnModuleInit {
             },
           },
         });
+
+        if (contorExec > 0) {
+          await recalculateInterpolatedCountersForVehicle(this.prisma, targetVehiculId, primaryTip);
+        }
 
         targetComandaId = nouaComanda.id;
       }
@@ -3050,16 +3082,20 @@ export class EFacturaService implements OnModuleInit {
             }
             numarComanda = genNumar;
 
+            const redRefDate = new Date();
+            const redEst = await resolveCounterForVehicleAtDate(tx, targetVehiculId, redRefDate);
             const createdCmd = await tx.comandaLucru.create({
               data: {
                 numarComanda: genNumar,
                 vehiculId: targetVehiculId,
                 mecanicResponsabil: 'Contabilitate / Gestiune',
                 observatii: `Reducere / Storno Factură ${factura.numarFactura} (${factura.numeVanzator}) - ${item.descrierePiesa}`,
-                valoareContorLaExecutie: vehicul.valoareContorCurent || 0,
+                valoareContorLaExecutie: redEst.valoare,
+                sursaContor: redEst.sursaContor,
+                sursaContorDetalii: redEst.detalii,
                 stare: 'FINALIZAT',
                 dataDeschidere: factura.dataFactura || new Date(),
-                dataFinalizare: new Date(),
+                dataFinalizare: redRefDate,
               },
             });
             targetComandaId = createdCmd.id;

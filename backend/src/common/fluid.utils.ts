@@ -1,3 +1,8 @@
+import {
+  resolveCounterForVehicleAtDate,
+  SursaContor,
+} from './contor-interpolation.utils';
+
 // ==========================================
 // UTILITARE CENTRALIZATE FLUIDE & LUBRIFIANȚI
 // ==========================================
@@ -656,7 +661,7 @@ export function computeElementFluidLiters(
   return Number((cant * packPerUnit).toFixed(2));
 }
 
-async function recalculateVehicleNormBaselineFromHistory(
+export async function recalculateVehicleNormBaselineFromHistory(
   prisma: any,
   vehiculId: string,
   tipLichid: string,
@@ -861,14 +866,31 @@ export async function syncFluidCompletariForComanda(
     const counterMeta = resolveFluidRuleCounterConfig(comanda.vehicul, ruleCfg);
     const useMthCounter = counterMeta.trackingMode === 'MTH';
 
-    // Pentru reguli mTH pe vehicule cu contor principal KM (ex: CAP_TRACTOR dual-mTH), folosim oreFunctionareCurent
-    // astfel încât kilometrajul (ex: 615.920 KM) să nu corupă contorul de ore (ex: 1.716 mTH).
-    const effectiveContor =
-      useMthCounter && !isMth
-        ? getEffectiveMthCounter(comanda.vehicul)
-        : Number(comanda.valoareContorLaExecutie || 0) > 0
-        ? Number(comanda.valoareContorLaExecutie)
-        : Number(comanda.vehicul?.valoareContorCurent || 0);
+    // Pentru reguli mTH pe vehicule cu contor principal KM (ex: CAP_TRACTOR dual-mTH), rezolvăm
+    // estimarea/interpolarea pe ancorele mTH la data execuției (fără a corupe cu kilometrajul KM).
+    let effectiveContor = 0;
+    let effectiveSursaContor: SursaContor = 'NESPECIFICAT';
+    let effectiveSursaDetalii: string | null = null;
+    if (useMthCounter && !isMth) {
+      const mthRes = await resolveCounterForVehicleAtDate(prisma, comanda.vehiculId, opDate, 'MTH');
+      effectiveContor = mthRes.valoare;
+      effectiveSursaContor = mthRes.sursaContor;
+      effectiveSursaDetalii = mthRes.detalii;
+    } else if (Number(comanda.valoareContorLaExecutie || 0) > 0) {
+      effectiveContor = Number(comanda.valoareContorLaExecutie);
+      effectiveSursaContor = (comanda.sursaContor as SursaContor) || 'MANUAL';
+      effectiveSursaDetalii = comanda.sursaContorDetalii || null;
+    } else {
+      const resolved = await resolveCounterForVehicleAtDate(
+        prisma,
+        comanda.vehiculId,
+        opDate,
+        isMth ? 'MTH' : 'KM',
+      );
+      effectiveContor = resolved.valoare;
+      effectiveSursaContor = resolved.sursaContor;
+      effectiveSursaDetalii = resolved.detalii;
+    }
     const unitateContor = useMthCounter ? 'MTH' : isMth ? 'MTH' : 'KM';
 
     let tipOperatiune: string;
@@ -922,6 +944,8 @@ export async function syncFluidCompletariForComanda(
         costTotal,
         valoareContor: effectiveContor,
         unitateContor,
+        sursaContor: effectiveSursaContor,
+        sursaContorDetalii: effectiveSursaDetalii,
         dataCompletare: opDate,
         mecanic: comanda.mecanicResponsabil || 'Atelier Intern',
         observatii: `Sincronizat automat din Comandă de Lucru ${comanda.numarComanda}`,

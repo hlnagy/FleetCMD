@@ -6,6 +6,12 @@ import {
   parseTireMarca,
   parseTireModel,
 } from '../common/tire.utils';
+import {
+  recalculateInterpolatedCountersForVehicle,
+  recalculateTireMileageFromHistory,
+  resolveCounterForVehicleAtDate,
+  SursaContor,
+} from '../common/contor-interpolation.utils';
 
 function isVehicleMth(tipMasurare?: string | null): boolean {
   const tm = String(tipMasurare || '').trim().toUpperCase();
@@ -85,9 +91,14 @@ export class AnvelopeService {
       let stare = data.stare || 'IN_STOC';
       let kilometrajMontare = 0;
       let oreMontare = 0;
+      let sursaContorMontare: SursaContor = 'NESPECIFICAT';
+      let sursaContorMontareDetalii: string | null = null;
       let pozitieTarget: any = null;
+      let insertedAuthenticAnchor = false;
+      let anchorTip: 'KM' | 'MTH' = 'KM';
 
       const dataMontareFinal = data.dataMontare ? new Date(data.dataMontare) : new Date();
+      const mecanic = data.operator || 'Mecanic Atelier';
 
       if (data.pozitieAxId) {
         pozitieTarget = await tx.pozitieAx.findUnique({
@@ -97,33 +108,63 @@ export class AnvelopeService {
 
         if (pozitieTarget && pozitieTarget.vehicul) {
           stare = 'MONTATA';
-          const contorInput =
-            data.valoareContor !== undefined && Number(data.valoareContor) > 0
-              ? Number(data.valoareContor)
-              : pozitieTarget.vehicul.valoareContorCurent;
+          const vehIsMth = isVehicleMth(pozitieTarget.vehicul.tipMasurare);
+          anchorTip = vehIsMth ? 'MTH' : 'KM';
+          const hasManualContor =
+            data.valoareContor !== undefined &&
+            data.valoareContor !== null &&
+            String(data.valoareContor).trim() !== '' &&
+            Number(data.valoareContor) > 0;
 
-          if (isVehicleMth(pozitieTarget.vehicul.tipMasurare)) {
-            oreMontare = contorInput;
-          } else {
-            kilometrajMontare = contorInput;
-          }
+          let contorFinal = 0;
+          if (hasManualContor) {
+            contorFinal = Number(data.valoareContor);
+            sursaContorMontare = 'MANUAL';
+            sursaContorMontareDetalii = null;
 
-          if (contorInput > pozitieTarget.vehicul.valoareContorCurent) {
-            await tx.vehicul.update({
-              where: { id: pozitieTarget.vehicul.id },
+            if (contorFinal >= Number(pozitieTarget.vehicul.valoareContorCurent || 0)) {
+              await tx.vehicul.update({
+                where: { id: pozitieTarget.vehicul.id },
+                data: {
+                  valoareContorCurent: contorFinal,
+                  dataInregistrareContor: dataMontareFinal,
+                },
+              });
+            }
+            await tx.istoricContorVehicul.create({
               data: {
-                valoareContorCurent: contorInput,
-                dataInregistrareContor: dataMontareFinal,
+                vehiculId: pozitieTarget.vehicul.id,
+                tipContor: anchorTip,
+                valoareContor: contorFinal,
+                dataInregistrare: dataMontareFinal,
+                sursa: 'MONTARE_ANVELOPA',
+                operator: mecanic,
+                observatii: `Montare anvelopă pe axa ${pozitieTarget.numarAx} poz. ${pozitieTarget.codPozitie}`,
               },
             });
+            insertedAuthenticAnchor = true;
+          } else {
+            const est = await resolveCounterForVehicleAtDate(
+              tx,
+              pozitieTarget.vehicul.id,
+              dataMontareFinal,
+              anchorTip,
+            );
+            contorFinal = est.valoare;
+            sursaContorMontare = est.sursaContor;
+            sursaContorMontareDetalii = est.detalii;
+          }
+
+          if (vehIsMth) {
+            oreMontare = contorFinal;
+          } else {
+            kilometrajMontare = contorFinal;
           }
         }
       }
 
       const serieUnica = data.serieAnvelopa || `SN-${Date.now().toString().slice(-6)}`;
-      const mecanic = data.operator || 'Mecanic Atelier';
-      const valoareContorFinal =
-        kilometrajMontare || oreMontare || (pozitieTarget?.vehicul?.valoareContorCurent || 0);
+      const valoareContorFinal = kilometrajMontare || oreMontare || 0;
 
       // Dacă poziția pe axă este deja ocupată de altă anvelopă, executăm acțiunea de înlocuire atomic
       if (pozitieTarget && pozitieTarget.anvelopa) {
@@ -134,7 +175,9 @@ export class AnvelopeService {
           ? Number(vechea.oreMontare || 0)
           : Number(vechea.kilometrajMontare || 0);
         const deltaVeche =
-          valoareContorFinal > prevMountVeche ? Math.round(valoareContorFinal - prevMountVeche) : 0;
+          prevMountVeche > 0 && valoareContorFinal > prevMountVeche
+            ? Math.round(valoareContorFinal - prevMountVeche)
+            : 0;
         const rulajVecheNou = (vechea.rulajTotalKm || 0) + deltaVeche;
 
         if (actiune === 'CASARE_STOC') {
@@ -147,6 +190,8 @@ export class AnvelopeService {
               depozitId: null,
               kilometrajMontare: null,
               oreMontare: null,
+              sursaContorMontare: 'NESPECIFICAT',
+              sursaContorMontareDetalii: null,
               rulajTotalKm: rulajVecheNou,
             },
           });
@@ -158,6 +203,8 @@ export class AnvelopeService {
               pozitieSursaCod: pozitieTarget.codPozitie,
               pozitieDestCod: 'CASATĂ / DEȘEU',
               valoareContor: valoareContorFinal,
+              sursaContor: sursaContorMontare,
+              sursaContorDetalii: sursaContorMontareDetalii,
               dataPermutare: dataMontareFinal,
               operator: mecanic,
               observatii: `Demontată & casată definitiv din stoc la montarea anvelopei noi ${serieUnica}`,
@@ -173,6 +220,8 @@ export class AnvelopeService {
               depozitId: data.depozitId || null,
               kilometrajMontare: null,
               oreMontare: null,
+              sursaContorMontare: 'NESPECIFICAT',
+              sursaContorMontareDetalii: null,
               rulajTotalKm: rulajVecheNou,
             },
           });
@@ -184,6 +233,8 @@ export class AnvelopeService {
               pozitieSursaCod: pozitieTarget.codPozitie,
               pozitieDestCod: 'STOC_REZERVĂ',
               valoareContor: valoareContorFinal,
+              sursaContor: sursaContorMontare,
+              sursaContorDetalii: sursaContorMontareDetalii,
               dataPermutare: dataMontareFinal,
               operator: mecanic,
               observatii: `Demontată în stoc ca anvelopă de rezervă la montarea anvelopei noi ${serieUnica}`,
@@ -219,6 +270,8 @@ export class AnvelopeService {
           pozitieAxId: stare === 'MONTATA' ? data.pozitieAxId || null : null,
           kilometrajMontare,
           oreMontare,
+          sursaContorMontare,
+          sursaContorMontareDetalii,
         },
       });
 
@@ -230,12 +283,18 @@ export class AnvelopeService {
             pozitieSursaCod: 'ACHIZIȚIE / DEPOZIT',
             pozitieDestCod: pozitieTarget.codPozitie,
             valoareContor: valoareContorFinal,
+            sursaContor: sursaContorMontare,
+            sursaContorDetalii: sursaContorMontareDetalii,
             dataPermutare: dataMontareFinal,
             operator: mecanic,
             observatii:
               data.observatii || `Montată pe axa ${pozitieTarget.numarAx} poz. ${pozitieTarget.codPozitie}`,
           },
         });
+      }
+
+      if (insertedAuthenticAnchor && pozitieTarget?.vehicul?.id) {
+        await recalculateInterpolatedCountersForVehicle(tx, pozitieTarget.vehicul.id, anchorTip);
       }
 
       return anvelopa;
@@ -310,7 +369,10 @@ export class AnvelopeService {
 
     return anvelope.map((a) => {
       const vContor = a.vehicul?.valoareContorCurent || 0;
-      const kmPeVehicul = vContor > (a.kilometrajMontare || 0) ? vContor - (a.kilometrajMontare || 0) : 0;
+      const isMth = isVehicleMth(a.vehicul?.tipMasurare);
+      const baseMount = isMth ? Number(a.oreMontare || 0) : Number(a.kilometrajMontare || 0);
+      const kmPeVehicul =
+        a.stare === 'MONTATA' && baseMount > 0 && vContor > baseMount ? vContor - baseMount : 0;
       const totalKmRulati = Math.round((a.rulajTotalKm || 0) + kmPeVehicul);
       const esteKritica = totalKmRulati > 150000;
       const { tipAxa, categorieEfectiva } = this.classifyTireAxleRole(a);
@@ -554,35 +616,56 @@ export class AnvelopeService {
 
       const vehicul = pozitie.vehicul;
       const vehIsMth = isVehicleMth(vehicul?.tipMasurare);
+      const vehTip: 'KM' | 'MTH' = vehIsMth ? 'MTH' : 'KM';
       const dataMontareFinal = data.dataMontare ? new Date(data.dataMontare) : new Date();
-      const valoareContorFinal =
-        data.valoareContor !== undefined && Number(data.valoareContor) > 0
-          ? Number(data.valoareContor)
-          : vehicul?.valoareContorCurent || 0;
-
       const mecanic = data.operator || 'Mecanic Atelier';
 
-      // Dacă s-a specificat un index contor mai mare pe vehicul, actualizăm vehiculul și salvăm în istoric
-      if (vehicul && valoareContorFinal > vehicul.valoareContorCurent) {
-        await tx.vehicul.update({
-          where: { id: vehicul.id },
-          data: {
-            valoareContorCurent: valoareContorFinal,
-            dataInregistrareContor: dataMontareFinal,
-          },
-        });
+      const hasManualContor =
+        data.valoareContor !== undefined &&
+        data.valoareContor !== null &&
+        String(data.valoareContor).trim() !== '' &&
+        Number(data.valoareContor) > 0;
 
-        await tx.istoricContorVehicul.create({
-          data: {
-            vehiculId: vehicul.id,
-            tipContor: vehIsMth ? 'MTH' : 'KM',
-            valoareContor: valoareContorFinal,
-            dataInregistrare: dataMontareFinal,
-            sursa: 'MONTARE_ANVELOPA',
-            operator: mecanic,
-            observatii: `Montare anvelopă pe axa ${pozitie.numarAx} poz. ${pozitie.codPozitie}`,
-          },
-        });
+      let valoareContorFinal = 0;
+      let sursaContorFinal: SursaContor = 'NESPECIFICAT';
+      let sursaContorDetaliiFinal: string | null = null;
+      let insertedAuthenticAnchor = false;
+
+      if (hasManualContor) {
+        valoareContorFinal = Number(data.valoareContor);
+        sursaContorFinal = 'MANUAL';
+        sursaContorDetaliiFinal = null;
+
+        if (vehicul) {
+          if (valoareContorFinal >= Number(vehicul.valoareContorCurent || 0)) {
+            await tx.vehicul.update({
+              where: { id: vehicul.id },
+              data: {
+                valoareContorCurent: valoareContorFinal,
+                dataInregistrareContor: dataMontareFinal,
+              },
+            });
+          }
+
+          await tx.istoricContorVehicul.create({
+            data: {
+              vehiculId: vehicul.id,
+              tipContor: vehTip,
+              valoareContor: valoareContorFinal,
+              dataInregistrare: dataMontareFinal,
+              sursa: 'MONTARE_ANVELOPA',
+              operator: mecanic,
+              observatii: `Montare anvelopă pe axa ${pozitie.numarAx} poz. ${pozitie.codPozitie}`,
+            },
+          });
+          insertedAuthenticAnchor = true;
+        }
+      } else if (vehicul) {
+        // Necompletat: NU scriem în IstoricContorVehicul și NU suprascriem Vehicul; estimăm / interpolăm la dataMontareFinal
+        const est = await resolveCounterForVehicleAtDate(tx, vehicul.id, dataMontareFinal, vehTip);
+        valoareContorFinal = est.valoare;
+        sursaContorFinal = est.sursaContor;
+        sursaContorDetaliiFinal = est.detalii;
       }
 
       // Dacă există deja o anvelopă veche pe poziție (alta decât cea care se permută), executăm acțiunea de schimb
@@ -593,7 +676,9 @@ export class AnvelopeService {
           ? Number(vechea.oreMontare || 0)
           : Number(vechea.kilometrajMontare || 0);
         const deltaVeche =
-          valoareContorFinal > prevMountVeche ? Math.round(valoareContorFinal - prevMountVeche) : 0;
+          prevMountVeche > 0 && valoareContorFinal > prevMountVeche
+            ? Math.round(valoareContorFinal - prevMountVeche)
+            : 0;
         const rulajVecheNou = (vechea.rulajTotalKm || 0) + deltaVeche;
 
         if (actiune === 'CASARE_STOC') {
@@ -606,6 +691,8 @@ export class AnvelopeService {
               depozitId: null,
               kilometrajMontare: null,
               oreMontare: null,
+              sursaContorMontare: 'NESPECIFICAT',
+              sursaContorMontareDetalii: null,
               rulajTotalKm: rulajVecheNou,
             },
           });
@@ -617,6 +704,8 @@ export class AnvelopeService {
               pozitieSursaCod: pozitie.codPozitie,
               pozitieDestCod: 'CASATĂ / DEȘEU',
               valoareContor: valoareContorFinal,
+              sursaContor: sursaContorFinal,
+              sursaContorDetalii: sursaContorDetaliiFinal,
               dataPermutare: dataMontareFinal,
               operator: mecanic,
               observatii: data.observatii
@@ -634,6 +723,8 @@ export class AnvelopeService {
               depozitId: (data as any).depozitId || null,
               kilometrajMontare: null,
               oreMontare: null,
+              sursaContorMontare: 'NESPECIFICAT',
+              sursaContorMontareDetalii: null,
               rulajTotalKm: rulajVecheNou,
             },
           });
@@ -645,6 +736,8 @@ export class AnvelopeService {
               pozitieSursaCod: pozitie.codPozitie,
               pozitieDestCod: 'STOC_REZERVĂ',
               valoareContor: valoareContorFinal,
+              sursaContor: sursaContorFinal,
+              sursaContorDetalii: sursaContorDetaliiFinal,
               dataPermutare: dataMontareFinal,
               operator: mecanic,
               observatii: data.observatii
@@ -713,6 +806,8 @@ export class AnvelopeService {
             pozitieAxId: pozitie.id,
             kilometrajMontare: vehIsMth ? 0 : valoareContorFinal,
             oreMontare: vehIsMth ? valoareContorFinal : 0,
+            sursaContorMontare: sursaContorFinal,
+            sursaContorMontareDetalii: sursaContorDetaliiFinal,
           },
         });
 
@@ -723,6 +818,8 @@ export class AnvelopeService {
             pozitieSursaCod: `STOC: ${artSursa.codArticol}`,
             pozitieDestCod: pozitie.codPozitie,
             valoareContor: valoareContorFinal,
+            sursaContor: sursaContorFinal,
+            sursaContorDetalii: sursaContorDetaliiFinal,
             dataPermutare: dataMontareFinal,
             operator: mecanic,
             observatii:
@@ -730,6 +827,10 @@ export class AnvelopeService {
               `Montată din stoc marfă (${artSursa.denumire}) pe axa ${pozitie.numarAx} poz. ${pozitie.codPozitie}`,
           },
         });
+
+        if (insertedAuthenticAnchor && vehicul) {
+          await recalculateInterpolatedCountersForVehicle(tx, vehicul.id, vehTip);
+        }
 
         return anvelopaFinal;
       }
@@ -751,7 +852,9 @@ export class AnvelopeService {
             ? valoareContorFinal
             : Number(anvelopaExistenta.vehicul?.valoareContorCurent || 0);
         const deltaPerm =
-          endCounter > prevMountCounter ? Math.round(endCounter - prevMountCounter) : 0;
+          prevMountCounter > 0 && endCounter > prevMountCounter
+            ? Math.round(endCounter - prevMountCounter)
+            : 0;
         rulajTotalActualizat += deltaPerm;
       }
 
@@ -766,6 +869,8 @@ export class AnvelopeService {
           codDot: data.codDot?.trim() || anvelopaExistenta.codDot,
           kilometrajMontare: vehIsMth ? 0 : valoareContorFinal,
           oreMontare: vehIsMth ? valoareContorFinal : 0,
+          sursaContorMontare: sursaContorFinal,
+          sursaContorMontareDetalii: sursaContorDetaliiFinal,
           rulajTotalKm: rulajTotalActualizat,
         },
       });
@@ -777,6 +882,8 @@ export class AnvelopeService {
           pozitieSursaCod: pozitieSursaLabel,
           pozitieDestCod: pozitie.codPozitie,
           valoareContor: valoareContorFinal,
+          sursaContor: sursaContorFinal,
+          sursaContorDetalii: sursaContorDetaliiFinal,
           dataPermutare: dataMontareFinal,
           operator: mecanic,
           observatii:
@@ -784,6 +891,10 @@ export class AnvelopeService {
             `Montată din stoc rezervă pe axa ${pozitie.numarAx} poz. ${pozitie.codPozitie}`,
         },
       });
+
+      if (insertedAuthenticAnchor && vehicul) {
+        await recalculateInterpolatedCountersForVehicle(tx, vehicul.id, vehTip);
+      }
 
       return anvelopaFinal;
     });
@@ -817,44 +928,56 @@ export class AnvelopeService {
     const anvelopaA = pozA.anvelopa;
     const anvelopaB = pozB.anvelopa;
     const vehicul = pozA.vehicul || pozB.vehicul;
-    let valoareContor = vehicul ? vehicul.valoareContorCurent : 0;
-
-    if (data.valoareContor && Number(data.valoareContor) > 0) {
-      valoareContor = Number(data.valoareContor);
-      if (vehicul) {
-        await this.prisma.vehicul.update({
-          where: { id: vehicul.id },
-          data: {
-            valoareContorCurent: Math.max(vehicul.valoareContorCurent, valoareContor),
-            dataInregistrareContor: new Date(),
-          },
-        });
-      }
-    }
-
+    const vehIsMth = isVehicleMth(vehicul?.tipMasurare);
+    const vehTip: 'KM' | 'MTH' = vehIsMth ? 'MTH' : 'KM';
     const operator = data.operator || data.tehnician || data.mecanic || 'Mecanic Atelier';
     const dataPermutare = data.dataPermutare || data.data ? new Date(data.dataPermutare || data.data!) : new Date();
 
-    if (data.valoareContor && Number(data.valoareContor) > 0 && vehicul) {
-      valoareContor = Number(data.valoareContor);
-      await this.prisma.vehicul.update({
-        where: { id: vehicul.id },
-        data: {
-          valoareContorCurent: Math.max(vehicul.valoareContorCurent, valoareContor),
-          dataInregistrareContor: new Date(),
-        },
-      });
+    const hasManualContor =
+      data.valoareContor !== undefined &&
+      data.valoareContor !== null &&
+      String(data.valoareContor).trim() !== '' &&
+      Number(data.valoareContor) > 0;
 
-      await this.prisma.istoricContorVehicul.create({
-        data: {
-          vehiculId: vehicul.id,
-          valoareContor,
-          dataInregistrare: dataPermutare,
-          sursa: 'ANVELOPE',
-          operator,
-          observatii: `Rotire anvelope ${pozA.codPozitie} ${pozB.codPozitie}`,
-        },
-      });
+    let valoareContor = 0;
+    let sursaContorPerm: SursaContor = 'NESPECIFICAT';
+    let sursaDetaliiPerm: string | null = null;
+    let insertedAuthenticAnchor = false;
+
+    if (hasManualContor) {
+      valoareContor = Number(data.valoareContor);
+      sursaContorPerm = 'MANUAL';
+      sursaDetaliiPerm = null;
+
+      if (vehicul) {
+        if (valoareContor >= Number(vehicul.valoareContorCurent || 0)) {
+          await this.prisma.vehicul.update({
+            where: { id: vehicul.id },
+            data: {
+              valoareContorCurent: valoareContor,
+              dataInregistrareContor: dataPermutare,
+            },
+          });
+        }
+
+        await this.prisma.istoricContorVehicul.create({
+          data: {
+            vehiculId: vehicul.id,
+            tipContor: vehTip,
+            valoareContor,
+            dataInregistrare: dataPermutare,
+            sursa: 'ANVELOPE',
+            operator,
+            observatii: `Rotire anvelope ${pozA.codPozitie} ${pozB.codPozitie}`,
+          },
+        });
+        insertedAuthenticAnchor = true;
+      }
+    } else if (vehicul) {
+      const est = await resolveCounterForVehicleAtDate(this.prisma, vehicul.id, dataPermutare, vehTip);
+      valoareContor = est.valoare;
+      sursaContorPerm = est.sursaContor;
+      sursaDetaliiPerm = est.detalii;
     }
 
     // 1. Detașare temporară a ambelor anvelope pentru a evita Unique Constraint pe pozitieAxId
@@ -875,7 +998,17 @@ export class AnvelopeService {
     if (anvelopaA) {
       await this.prisma.anvelopa.update({
         where: { id: anvelopaA.id },
-        data: { pozitieAxId: pozB.id },
+        data: {
+          pozitieAxId: pozB.id,
+          ...(hasManualContor
+            ? {
+                kilometrajMontare: vehIsMth ? 0 : valoareContor,
+                oreMontare: vehIsMth ? valoareContor : 0,
+                sursaContorMontare: 'MANUAL',
+                sursaContorMontareDetalii: null,
+              }
+            : {}),
+        },
       });
 
       await this.prisma.istoricPermutareAnvelopa.create({
@@ -885,17 +1018,30 @@ export class AnvelopeService {
           pozitieSursaCod: pozA.codPozitie,
           pozitieDestCod: pozB.codPozitie,
           valoareContor,
+          sursaContor: sursaContorPerm,
+          sursaContorDetalii: sursaDetaliiPerm,
           operator,
           dataPermutare,
           observatii: data.observatii || `Permutare roată de pe ${pozA.codPozitie} pe ${pozB.codPozitie}`,
         },
       });
+      await recalculateTireMileageFromHistory(this.prisma, anvelopaA.id);
     }
 
     if (anvelopaB) {
       await this.prisma.anvelopa.update({
         where: { id: anvelopaB.id },
-        data: { pozitieAxId: pozA.id },
+        data: {
+          pozitieAxId: pozA.id,
+          ...(hasManualContor
+            ? {
+                kilometrajMontare: vehIsMth ? 0 : valoareContor,
+                oreMontare: vehIsMth ? valoareContor : 0,
+                sursaContorMontare: 'MANUAL',
+                sursaContorMontareDetalii: null,
+              }
+            : {}),
+        },
       });
 
       await this.prisma.istoricPermutareAnvelopa.create({
@@ -905,11 +1051,18 @@ export class AnvelopeService {
           pozitieSursaCod: pozB.codPozitie,
           pozitieDestCod: pozA.codPozitie,
           valoareContor,
+          sursaContor: sursaContorPerm,
+          sursaContorDetalii: sursaDetaliiPerm,
           operator,
           dataPermutare,
           observatii: data.observatii || `Permutare roată de pe ${pozB.codPozitie} pe ${pozA.codPozitie}`,
         },
       });
+      await recalculateTireMileageFromHistory(this.prisma, anvelopaB.id);
+    }
+
+    if (insertedAuthenticAnchor && vehicul) {
+      await recalculateInterpolatedCountersForVehicle(this.prisma, vehicul.id, vehTip);
     }
 
     return {
@@ -945,27 +1098,44 @@ export class AnvelopeService {
     const codPozitie = anvelopa.pozitieAx?.codPozitie || 'NEMONTATA';
     const vehicul = anvelopa.vehicul;
     const vehIsMth = isVehicleMth(vehicul?.tipMasurare);
+    const vehTip: 'KM' | 'MTH' = vehIsMth ? 'MTH' : 'KM';
     const kmMontare = vehIsMth ? (anvelopa.oreMontare || 0) : (anvelopa.kilometrajMontare || 0);
-    
-    let kmDemontare = vehicul ? vehicul.valoareContorCurent : 0;
-    if (data?.valoareContor && Number(data.valoareContor) > 0) {
-      kmDemontare = Number(data.valoareContor);
-      if (vehicul) {
-        await this.prisma.vehicul.update({
-          where: { id: vehicul.id },
-          data: {
-            valoareContorCurent: Math.max(vehicul.valoareContorCurent, kmDemontare),
-            dataInregistrareContor: new Date(),
-          },
-        });
-      }
-    }
-
     const dataDemontare = data?.dataDemontare ? new Date(data.dataDemontare) : new Date();
     const operator = data?.operator || 'Mecanic Atelier';
 
+    const hasManualContor =
+      data?.valoareContor !== undefined &&
+      data?.valoareContor !== null &&
+      String(data.valoareContor).trim() !== '' &&
+      Number(data.valoareContor) > 0;
+
+    let kmDemontare = 0;
+    let sursaDemontare: SursaContor = 'NESPECIFICAT';
+    let sursaDemontareDetalii: string | null = null;
+    let insertedAuthenticAnchor = false;
+
+    if (hasManualContor) {
+      kmDemontare = Number(data!.valoareContor);
+      sursaDemontare = 'MANUAL';
+      sursaDemontareDetalii = null;
+      if (vehicul && kmDemontare >= Number(vehicul.valoareContorCurent || 0)) {
+        await this.prisma.vehicul.update({
+          where: { id: vehicul.id },
+          data: {
+            valoareContorCurent: kmDemontare,
+            dataInregistrareContor: dataDemontare,
+          },
+        });
+      }
+    } else if (vehicul) {
+      const est = await resolveCounterForVehicleAtDate(this.prisma, vehicul.id, dataDemontare, vehTip);
+      kmDemontare = est.valoare;
+      sursaDemontare = est.sursaContor;
+      sursaDemontareDetalii = est.detalii;
+    }
+
     // Calcul precis al kilometrilor rulați în această perioadă de montaj
-    const deltaKm = kmDemontare > kmMontare ? Math.round(kmDemontare - kmMontare) : 0;
+    const deltaKm = kmMontare > 0 && kmDemontare > kmMontare ? Math.round(kmDemontare - kmMontare) : 0;
     const rulajTotalNou = (anvelopa.rulajTotalKm || 0) + deltaKm;
 
     const actiune = data?.actiune || 'DEMONTARE_IN_STOC';
@@ -1002,6 +1172,8 @@ export class AnvelopeService {
         pozitieAxId: null,
         kilometrajMontare: null,
         oreMontare: null,
+        sursaContorMontare: 'NESPECIFICAT',
+        sursaContorMontareDetalii: null,
         depozitId: finalDepozitId,
         rulajTotalKm: rulajTotalNou,
       },
@@ -1016,17 +1188,20 @@ export class AnvelopeService {
           pozitieSursaCod: codPozitie,
           pozitieDestCod: pozitieDest,
           valoareContor: kmDemontare,
+          sursaContor: sursaDemontare,
+          sursaContorDetalii: sursaDemontareDetalii,
           operator,
           dataPermutare: dataDemontare,
           observatii: observatiiFinale,
         },
       });
 
-      // 2. Înregistrare în auditul contorului vehiculului
-      if (kmDemontare > 0) {
+      // 2. Înregistrare în auditul contorului vehiculului EXCLUSIV dacă utilizatorul a introdus manual valoarea
+      if (hasManualContor && kmDemontare > 0) {
         await this.prisma.istoricContorVehicul.create({
           data: {
             vehiculId: vehicul.id,
+            tipContor: vehTip,
             valoareContor: kmDemontare,
             dataInregistrare: dataDemontare,
             sursa: 'ANVELOPE',
@@ -1036,6 +1211,11 @@ export class AnvelopeService {
               : `Demontare anvelopă ${anvelopa.marca} (${anvelopa.serieAnvelopa}) de pe poziția ${codPozitie} -> ${pozitieDest}`,
           },
         });
+        insertedAuthenticAnchor = true;
+      }
+
+      if (insertedAuthenticAnchor) {
+        await recalculateInterpolatedCountersForVehicle(this.prisma, vehicul.id, vehTip);
       }
     }
 

@@ -3,6 +3,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import FilterableSelect from '@/components/FilterableSelect';
+import ContorValue, { isEstimatedCounterSource } from '@/components/ContorValue';
 import {
   Search,
   X,
@@ -54,9 +55,10 @@ function naturalCompare(a?: string | null, b?: string | null): number {
 
 function computeTotalKm(a: any): number {
   const contorCurent = Number(a?.vehicul?.valoareContorCurent || 0);
-  const kmMontare = Number(a?.kilometrajMontare || 0);
+  const isMth = /MTH|ORE|HOUR/i.test(String(a?.vehicul?.tipMasurare || ''));
+  const kmMontare = isMth ? Number(a?.oreMontare || 0) : Number(a?.kilometrajMontare || 0);
   const kmCurenti =
-    a?.stare === 'MONTATA' && a?.vehicul && contorCurent > kmMontare
+    a?.stare === 'MONTATA' && a?.vehicul && kmMontare > 0 && contorCurent > kmMontare
       ? contorCurent - kmMontare
       : 0;
   return Math.round(Number(a?.rulajTotalKm || 0) + kmCurenti);
@@ -639,8 +641,26 @@ export function InventarAnvelopeTab({
           </div>
         </td>
 
-        <td className={`${padClass} font-mono font-extrabold text-sapphire-900 whitespace-nowrap`}>
-          {item.totalKm.toLocaleString('ro-RO')} km
+        <td className={`${padClass} font-mono whitespace-nowrap`}>
+          <div className="font-extrabold text-sapphire-900">
+            {item.totalKm.toLocaleString('ro-RO')}{' '}
+            {/MTH|ORE|HOUR/i.test(String(a?.vehicul?.tipMasurare || '')) ? 'mTH' : 'km'}
+          </div>
+          {a?.stare === 'MONTATA' &&
+            (Number(a?.kilometrajMontare || 0) > 0 || Number(a?.oreMontare || 0) > 0) && (
+              <div className="text-[10px] text-sage-600 mt-0.5">
+                Montat:{' '}
+                <ContorValue
+                  value={/MTH|ORE|HOUR/i.test(String(a?.vehicul?.tipMasurare || '')) ? a.oreMontare : a.kilometrajMontare}
+                  unit={a?.vehicul?.tipMasurare || 'KM'}
+                  sursa={a?.sursaContorMontare}
+                  detalii={a?.sursaContorMontareDetalii}
+                />
+              </div>
+            )}
+          {a?.stare !== 'MONTATA' && isEstimatedCounterSource(a?.sursaContorMontare) && (
+            <div className="text-[10px] text-slate-500 mt-0.5">~estimat</div>
+          )}
         </td>
 
         <td className={`${padClass} text-right font-mono font-bold text-slate-800 whitespace-nowrap`}>

@@ -254,6 +254,8 @@ model ComandaLucru {
   mecanicResponsabil     String
   observatii             String?
   valoareContorLaExecutie Float               @default(0)
+  sursaContor             String              @default("NESPECIFICAT") // "MANUAL" | "ULTIMUL_CUNOSCUT" | "INTERPOLAT" | "NESPECIFICAT"
+  sursaContorDetalii      String?
 
   elementeComanda        ElementComandaLucru[]
   createdAt              DateTime            @default(now())
@@ -337,6 +339,8 @@ model CompletareLichid {
   costTotal           Float       @default(0)
   valoareContor       Float
   unitateContor       String?     // "KM" | "MTH"
+  sursaContor         String      @default("NESPECIFICAT") // "MANUAL" | "ULTIMUL_CUNOSCUT" | "INTERPOLAT" | "NESPECIFICAT"
+  sursaContorDetalii  String?
   dataCompletare      DateTime    @default(now())
   mecanic             String
   observatii          String?
@@ -383,9 +387,11 @@ model Anvelopa {
   depozitId            String?
   depozit              Depozit?            @relation(fields: [depozitId], references: [id], onDelete: SetNull)
 
-  kilometrajMontare    Float?              @default(0)
-  oreMontare           Float?              @default(0)
-  rulajTotalKm         Float               @default(0)
+  kilometrajMontare         Float?              @default(0)
+  oreMontare                Float?              @default(0)
+  sursaContorMontare        String              @default("NESPECIFICAT") // "MANUAL" | "ULTIMUL_CUNOSCUT" | "INTERPOLAT" | "NESPECIFICAT"
+  sursaContorMontareDetalii String?
+  rulajTotalKm              Float               @default(0)
   costResapareTotal    Float               @default(0)
 
   masuratori           MasurareUzuraAnvelopa[]
@@ -435,8 +441,10 @@ model IstoricPermutareAnvelopa {
   vehicul           Vehicul  @relation(fields: [vehiculId], references: [id], onDelete: Cascade)
   pozitieSursaCod   String   // ex: "1-SS" sau "STOC"
   pozitieDestCod    String   // ex: "2-DS" sau "CASAT"
-  valoareContor     Float    // Odometru la momentul mutării (KM sau MTH)
-  dataPermutare     DateTime @default(now())
+  valoareContor      Float    // Odometru la momentul mutării (KM sau MTH)
+  sursaContor        String   @default("NESPECIFICAT") // "MANUAL" | "ULTIMUL_CUNOSCUT" | "INTERPOLAT" | "NESPECIFICAT"
+  sursaContorDetalii String?
+  dataPermutare      DateTime @default(now())
   operator          String?
   observatii        String?
 

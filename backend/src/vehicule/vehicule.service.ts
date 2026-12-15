@@ -5,6 +5,10 @@ import {
   isDualMthVehicle,
   isMthTipMasurare,
 } from '../common/fluid.utils';
+import {
+  normalizeTipContor,
+  recalculateInterpolatedCountersForVehicle,
+} from '../common/contor-interpolation.utils';
 
 export function parseOreMth(val: any): number {
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
@@ -606,6 +610,8 @@ export class VehiculeService {
       });
     }
 
+    await recalculateInterpolatedCountersForVehicle(this.prisma, data.vehiculId, tipContor);
+
     return { mesaj: ` Contor înregistrat cu succes pentru ${v.numarIntern}: ${valContor} ${unitLabel}!`, entry };
   }
 
@@ -690,6 +696,11 @@ export class VehiculeService {
     });
 
     await this.recalculeazaContorDupaIstoric(entry.vehiculId, entry.tipContor || 'KM');
+    await recalculateInterpolatedCountersForVehicle(
+      this.prisma,
+      entry.vehiculId,
+      normalizeTipContor(entry.tipContor),
+    );
 
     return { mesaj: ' Înregistrare contor actualizată cu succes!', entry: updated };
   }
@@ -700,6 +711,11 @@ export class VehiculeService {
 
     await this.prisma.istoricContorVehicul.delete({ where: { id } });
     await this.recalculeazaContorDupaIstoric(entry.vehiculId, entry.tipContor || 'KM');
+    await recalculateInterpolatedCountersForVehicle(
+      this.prisma,
+      entry.vehiculId,
+      normalizeTipContor(entry.tipContor),
+    );
 
     return { mesaj: ' Înregistrare contor ștearsă cu succes!' };
   }
@@ -771,6 +787,12 @@ export class VehiculeService {
         });
       }
 
+      await recalculateInterpolatedCountersForVehicle(
+        this.prisma,
+        vehicul.id,
+        isVehMth ? 'MTH' : 'KM',
+      );
+
       rezultate.push({
         numarIntern: vehicul.numarIntern,
         numarInmatriculare: vehicul.numarInmatriculare,
@@ -819,6 +841,7 @@ export class VehiculeService {
     await this.prisma.istoricContorVehicul.create({
       data: {
         vehiculId: semiremorca.id,
+        tipContor: 'KM',
         valoareContor: valoareNouaSemi,
         dataInregistrare: dataInreg,
         sursa: 'CUPLARE_CAP_TRACTOR',
@@ -826,6 +849,8 @@ export class VehiculeService {
         observatii: `Rulaj acumulat automat de la Cap Tractor ${activeCoupling.capTractor.numarIntern} (${activeCoupling.capTractor.numarInmatriculare}): +${deltaKm} KM`,
       },
     });
+
+    await recalculateInterpolatedCountersForVehicle(this.prisma, semiremorca.id, 'KM');
   }
 
   async cupleazaAnsamblu(capTractorId: string, semiremorcaId: string) {
@@ -1617,6 +1642,8 @@ export class VehiculeService {
         contorCurentActualizat = true;
       }
 
+      await recalculateInterpolatedCountersForVehicle(this.prisma, v.id, 'KM');
+
       actualizate.push({
         id: v.id,
         numarInmatriculare: v.numarInmatriculare,
@@ -2139,6 +2166,8 @@ export class VehiculeService {
 
     if (countPerioade > 0) {
       await this.recalculeazaCronologieMth(data.vehiculId, valBaza);
+    } else {
+      await recalculateInterpolatedCountersForVehicle(this.prisma, data.vehiculId, 'MTH');
     }
 
     const vehiculActualizat = await this.prisma.vehicul.findUnique({
@@ -2273,6 +2302,8 @@ export class VehiculeService {
         observatii: `Sincronizare ore GPS mTH (Perioada ${ultimaPerioada.dataStart.toISOString().split('T')[0]} - ${ultimaPerioada.dataEnd.toISOString().split('T')[0]}, +${ultimaPerioada.oreFunctionare} ore)`,
       },
     });
+
+    await recalculateInterpolatedCountersForVehicle(this.prisma, vehiculId, 'MTH');
   }
 
   /**
@@ -2307,6 +2338,7 @@ export class VehiculeService {
             : { valoareContorCurent: v.valoareContorInitial },
         });
       }
+      await recalculateInterpolatedCountersForVehicle(this.prisma, vehiculId, 'MTH');
     }
 
     return {

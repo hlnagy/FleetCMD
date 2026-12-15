@@ -5,6 +5,7 @@ import FilterableSelect from '@/components/FilterableSelect';
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import ContorValue from '@/components/ContorValue';
 import { useSearchParams } from 'next/navigation';
 import {
   Truck, Plus, Edit3, Clock, DollarSign, Calendar, Layers, Search, CheckCircle2,
@@ -1301,6 +1302,7 @@ export default function FisaTehnicaPage() {
                     <tr>
                       <th className="p-3">Număr Comandă</th>
                       <th className="p-3">Dată Deschidere / Închidere</th>
+                      <th className="p-3">Contor Execuție</th>
                       <th className="p-3">Stare</th>
                       <th className="p-3">Mecanic Responsabil</th>
                       <th className="p-3 text-right">Cost Total Intervenție</th>
@@ -1316,6 +1318,14 @@ export default function FisaTehnicaPage() {
                           <td className="p-3 text-sage-700 font-medium">
                             {new Date(cl.dataDeschidere).toLocaleDateString('ro-RO')}
                             {cl.dataFinalizare && ` - ${new Date(cl.dataFinalizare).toLocaleDateString('ro-RO')}`}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <ContorValue
+                              value={cl.valoareContorLaExecutie}
+                              unit={vehicul?.tipMasurare || 'KM'}
+                              sursa={cl.sursaContor}
+                              detalii={cl.sursaContorDetalii}
+                            />
                           </td>
                           <td className="p-3">
                             <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
@@ -1535,16 +1545,32 @@ export default function FisaTehnicaPage() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {vehicul?.anvelope?.map((anv: any) => {
-                  const kmCurenti = (vehicul.valoareContorCurent > (anv.kilometrajMontare || 0))
-                    ? (vehicul.valoareContorCurent - (anv.kilometrajMontare || 0))
-                    : 0;
+                  const isVehMth = /MTH|ORE|HOUR/i.test(String(vehicul?.tipMasurare || ''));
+                  const baseMount = isVehMth ? Number(anv.oreMontare || 0) : Number(anv.kilometrajMontare || 0);
+                  const kmCurenti =
+                    baseMount > 0 && Number(vehicul.valoareContorCurent || 0) > baseMount
+                      ? Number(vehicul.valoareContorCurent) - baseMount
+                      : 0;
                   const rulajTotal = (anv.rulajTotalKm || 0) + kmCurenti;
 
                   return (
                     <div key={anv.id} className="p-4 rounded-xl border border-morning-200 bg-white flex justify-between items-center hover:border-sapphire-300 transition">
                       <div>
                         <p className="font-extrabold text-sapphire-900 text-xs">{anv.marca} {anv.model} ({anv.dimensiune})</p>
-                        <p className="text-[10px] text-sage-600 font-mono mt-0.5">Serie: {anv.serieAnvelopa} | Poziție: <strong className="text-sapphire-900">{getLabelPozitie(anv.pozitieAx).titlu || 'Șasiu'} ({getLabelPozitie(anv.pozitieAx).descriere})</strong></p>
+                        <p className="text-[10px] text-sage-600 font-mono mt-0.5">
+                          Serie: {anv.serieAnvelopa} | Poziție: <strong className="text-sapphire-900">{getLabelPozitie(anv.pozitieAx).titlu || 'Șasiu'} ({getLabelPozitie(anv.pozitieAx).descriere})</strong>
+                          {baseMount > 0 && (
+                            <>
+                              {' '}| Montat la:{' '}
+                              <ContorValue
+                                value={baseMount}
+                                unit={vehicul?.tipMasurare || 'KM'}
+                                sursa={anv.sursaContorMontare}
+                                detalii={anv.sursaContorMontareDetalii}
+                              />
+                            </>
+                          )}
+                        </p>
                       </div>
                       <div className="text-right font-mono">
                         <p className="text-xs font-extrabold text-sapphire-700 bg-sapphire-50 px-2.5 py-1 rounded-lg border border-sapphire-100">
@@ -1624,8 +1650,15 @@ export default function FisaTehnicaPage() {
                               style={{ width: `${pct}%` }}
                             />
                           </div>
-                          <div className="text-[10px] text-sage-600 font-mono">
-                            Ultimul schimb: {Number(st.ultimulSchimbContor || 0).toLocaleString('ro-RO')} {unit} · {new Date(st.ultimulSchimbData).toLocaleDateString('ro-RO')}
+                          <div className="text-[10px] text-sage-600 font-mono flex items-center flex-wrap gap-1">
+                            <span>Ultimul schimb:</span>
+                            <ContorValue
+                              value={st.ultimulSchimbContor}
+                              unit={unit}
+                              sursa={st.ultimulSchimbSursaContor}
+                              detalii={st.ultimulSchimbSursaDetalii}
+                            />
+                            <span>· {new Date(st.ultimulSchimbData).toLocaleDateString('ro-RO')}</span>
                           </div>
                         </div>
                       );
@@ -1655,8 +1688,15 @@ export default function FisaTehnicaPage() {
                               </span>
                               <p className="font-bold text-sapphire-900">{lic.tipLichid?.replace(/_/g, ' ')} — {lic.marcaUlei || 'Standard'}</p>
                             </div>
-                            <p className="text-[10px] text-sage-600 font-mono">
-                              Dată: {new Date(lic.dataCompletare).toLocaleDateString('ro-RO')} · Contor: {Number(lic.valoareContor || 0).toLocaleString('ro-RO')} {vehicul?.tipMasurare || 'KM'} · Mecanic: {lic.mecanic}
+                            <p className="text-[10px] text-sage-600 font-mono flex items-center flex-wrap gap-1">
+                              <span>Dată: {new Date(lic.dataCompletare).toLocaleDateString('ro-RO')} · Contor:</span>
+                              <ContorValue
+                                value={lic.valoareContor}
+                                unit={lic.unitateContor || vehicul?.tipMasurare || 'KM'}
+                                sursa={lic.sursaContor}
+                                detalii={lic.sursaContorDetalii}
+                              />
+                              <span>· Mecanic: {lic.mecanic}</span>
                             </p>
                           </div>
                           <div className="font-mono text-right">
@@ -2009,9 +2049,14 @@ export default function FisaTehnicaPage() {
                   <p><strong>Serie Șasiu / VIN:</strong> {showViewModal.vehiculSerieSasiu}</p>
                   <p>
                     <strong>Contor la Execuție:</strong>{' '}
-                    {Number(showViewModal.valoareContorLaExecutie || 0) > 0
-                      ? `${Number(showViewModal.valoareContorLaExecutie).toLocaleString('ro-RO')} ${showViewModal.vehiculTipMasurare}`
-                      : 'Nespecificat (neînregistrat)'}
+                    <ContorValue
+                      variant="print"
+                      value={showViewModal.valoareContorLaExecutie}
+                      unit={showViewModal.vehiculTipMasurare}
+                      sursa={showViewModal.sursaContor}
+                      detalii={showViewModal.sursaContorDetalii}
+                      emptyText="Nespecificat (neînregistrat)"
+                    />
                   </p>
                   <p><strong>Data finalizare lucrare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
                 </div>

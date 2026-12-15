@@ -14,6 +14,7 @@ import VehicleSelector from '@/components/VehicleSelector';
 import InventarAnvelopeTab from '@/components/anvelope/InventarAnvelopeTab';
 import IstoricPermutariTab from '@/components/anvelope/IstoricPermutariTab';
 import AnalizaTcoTab from '@/components/anvelope/AnalizaTcoTab';
+import ContorValue from '@/components/ContorValue';
 import { getLabelPozitie } from '@/lib/tirePositions';
 import { getCategoryColor } from '@/lib/categoryColors';
 import { useTabWorkspace } from '@/lib/TabWorkspaceContext';
@@ -58,7 +59,7 @@ export default function AnvelopePage() {
   const [demountActiune, setDemountActiune] = useState<'DEMONTARE_IN_STOC' | 'CASARE_DIRECTA' | 'RESAPARE'>('DEMONTARE_IN_STOC');
   const [demountMotivCasare, setDemountMotivCasare] = useState('EXPLOZIE_PUNCTURA');
   const [demountDepozitId, setDemountDepozitId] = useState('');
-  const [demountContor, setDemountContor] = useState<number>(0);
+  const [demountContor, setDemountContor] = useState<string>('');
   const [demountData, setDemountData] = useState(new Date().toISOString().split('T')[0]);
   const [demountOperator, setDemountOperator] = useState('');
   const [demountObservatii, setDemountObservatii] = useState('Înlocuire de sezon / Demontare în stoc');
@@ -75,7 +76,7 @@ export default function AnvelopePage() {
   const [permutareData, setPermutareData] = useState(new Date().toISOString().split('T')[0]);
   const [permutareOperator, setPermutareOperator] = useState('');
   const [permutareObservatii, setPermutareObservatii] = useState('');
-  const [permutareValoareContor, setPermutareValoareContor] = useState<number>(0);
+  const [permutareValoareContor, setPermutareValoareContor] = useState<string>('');
   const [mecaniciList, setMecaniciList] = useState<any[]>([]);
   const [depoziteList, setDepoziteList] = useState<any[]>([]);
 
@@ -114,9 +115,7 @@ export default function AnvelopePage() {
     setSelectedAnvelopaDinStocId('');
     setStocSearchTerm('');
     setMountData(new Date().toISOString().split('T')[0]);
-    
-    const targetVeh = vehicule.find((v) => v.id === targetVId);
-    setMountContor(targetVeh?.valoareContorCurent || 0);
+    setMountContor('');
     if (mecaniciList.length > 0) {
       setMountOperator(mecaniciList[0].nume);
     }
@@ -289,7 +288,7 @@ export default function AnvelopePage() {
     setDemountActiune('DEMONTARE_IN_STOC');
     setDemountMotivCasare('EXPLOZIE_PUNCTURA');
     if (depoziteList.length > 0 && !demountDepozitId) setDemountDepozitId(depoziteList[0].id);
-    setDemountContor(hartaAxe?.valoareContorCurent || 0);
+    setDemountContor('');
     setDemountData(new Date().toISOString().split('T')[0]);
     if (mecaniciList.length > 0) setDemountOperator(mecaniciList[0].nume);
     setDemountObservatii('Înlocuire de sezon / Demontare în stoc');
@@ -308,7 +307,7 @@ export default function AnvelopePage() {
           actiune: demountActiune,
           depozitId: demountActiune === 'DEMONTARE_IN_STOC' ? demountDepozitId : undefined,
           motivCasare: demountMotivCasare,
-          valoareContor: Number(demountContor),
+          valoareContor: demountContor.trim() !== '' && Number(demountContor) > 0 ? Number(demountContor) : undefined,
           operator: demountOperator,
           dataDemontare: demountData,
           observatii: demountObservatii,
@@ -357,7 +356,7 @@ export default function AnvelopePage() {
           vehiculId: selectedId,
           pozitieAId: pozitieA.id,
           pozitieBId: pozitieB.id,
-          valoareContor: Number(permutareValoareContor || hartaAxe?.valoareContorCurent || 0),
+          valoareContor: permutareValoareContor.trim() !== '' && Number(permutareValoareContor) > 0 ? Number(permutareValoareContor) : undefined,
           operator: permutareOperator,
           dataPermutare: permutareData,
           observatii: permutareObservatii,
@@ -453,7 +452,7 @@ export default function AnvelopePage() {
           pretAchizitie: Number(newPretAchizitie),
           vehiculId: selectedVehiculForAdd || selectedId,
           pozitieAxId: newMountPositionId || undefined,
-          valoareContor: Number(mountContor || 0),
+          valoareContor: mountContor !== '' && Number(mountContor) > 0 ? Number(mountContor) : undefined,
           dataMontare: mountData,
           actiuneAnvelopaVeche,
           operator: mountOperator,
@@ -508,7 +507,7 @@ export default function AnvelopePage() {
           adancimeInitialaMm: Number(newAdancimeInitiala),
           adancimeCurentaMm: Number(newAdancimeCurenta),
           pretAchizitie: Number(newPretAchizitie),
-          valoareContor: Number(mountContor || 0),
+          valoareContor: mountContor !== '' && Number(mountContor) > 0 ? Number(mountContor) : undefined,
           dataMontare: mountData,
           actiuneAnvelopaVeche,
           operator: mountOperator,
@@ -664,7 +663,10 @@ export default function AnvelopePage() {
 
           {pozitieA && pozitieB && (
             <button
-              onClick={() => setShowPermutareModal(true)}
+              onClick={() => {
+                setPermutareValoareContor('');
+                setShowPermutareModal(true);
+              }}
               className="flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-terracotta-500 hover:bg-terracotta-600 text-white text-xs font-bold shadow-md shadow-terracotta-500/20 transition animate-pulse"
             >
               <ArrowLeftRight className="w-4 h-4" />
@@ -829,9 +831,14 @@ export default function AnvelopePage() {
                         const isSelectedB = pozitieB?.id === poz.id;
                         const isHighlighted = !!(highlightedAnvelopaId && poz.anvelopa?.id === highlightedAnvelopaId);
                         const posLbl = getLabelPozitie(poz, pozOnAx.length);
-                        const kmCurenti = (poz.anvelopa && hartaAxe?.valoareContorCurent > (poz.anvelopa.kilometrajMontare || 0))
-                          ? (hartaAxe.valoareContorCurent - poz.anvelopa.kilometrajMontare)
-                          : 0;
+                        const isAxMth = /MTH|ORE|HOUR/i.test(String(hartaAxe?.tipMasurare || ''));
+                        const baseMountAx = isAxMth
+                          ? Number(poz.anvelopa?.oreMontare || 0)
+                          : Number(poz.anvelopa?.kilometrajMontare || 0);
+                        const kmCurenti =
+                          poz.anvelopa && baseMountAx > 0 && Number(hartaAxe?.valoareContorCurent || 0) > baseMountAx
+                            ? Number(hartaAxe.valoareContorCurent) - baseMountAx
+                            : 0;
                         const totalKmRulati = (poz.anvelopa?.rulajTotalKm || 0) + kmCurenti;
 
                         return (
@@ -870,8 +877,19 @@ export default function AnvelopePage() {
                                 <p className="text-[10px] font-bold truncate max-w-[110px]">{poz.anvelopa.marca} {poz.anvelopa.dimensiune}</p>
                                 <p className="text-[9px] font-bold text-sage-600 font-mono">SN: {poz.anvelopa.serieAnvelopa || 'N/A'}</p>
                                 <p className="text-[10px] font-extrabold text-sapphire-900 font-mono bg-sapphire-100/70 px-1 py-0.5 rounded">
-                                  Rulaj: {Math.round(totalKmRulati).toLocaleString('ro-RO')} KM
+                                  Rulaj: {Math.round(totalKmRulati).toLocaleString('ro-RO')} {isAxMth ? 'mTH' : 'KM'}
                                 </p>
+                                {baseMountAx > 0 && (
+                                  <div className="text-[9px] text-sage-600">
+                                    Montat:{' '}
+                                    <ContorValue
+                                      value={baseMountAx}
+                                      unit={hartaAxe?.tipMasurare || 'KM'}
+                                      sursa={poz.anvelopa.sursaContorMontare}
+                                      detalii={poz.anvelopa.sursaContorMontareDetalii}
+                                    />
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <p className="text-[10px] italic font-semibold text-slate-500 py-2">LIPSĂ / LIBER</p>
@@ -930,9 +948,14 @@ export default function AnvelopePage() {
                         const isSelectedB = pozitieB?.id === poz.id;
                         const isHighlighted = !!(highlightedAnvelopaId && poz.anvelopa?.id === highlightedAnvelopaId);
                         const posLbl = getLabelPozitie(poz, pozOnAx.length);
-                        const kmCurenti = (poz.anvelopa && hartaAxe?.valoareContorCurent > (poz.anvelopa.kilometrajMontare || 0))
-                          ? (hartaAxe.valoareContorCurent - poz.anvelopa.kilometrajMontare)
-                          : 0;
+                        const isAxMth = /MTH|ORE|HOUR/i.test(String(hartaAxe?.tipMasurare || ''));
+                        const baseMountAx = isAxMth
+                          ? Number(poz.anvelopa?.oreMontare || 0)
+                          : Number(poz.anvelopa?.kilometrajMontare || 0);
+                        const kmCurenti =
+                          poz.anvelopa && baseMountAx > 0 && Number(hartaAxe?.valoareContorCurent || 0) > baseMountAx
+                            ? Number(hartaAxe.valoareContorCurent) - baseMountAx
+                            : 0;
                         const totalKmRulati = (poz.anvelopa?.rulajTotalKm || 0) + kmCurenti;
 
                         return (
@@ -971,8 +994,19 @@ export default function AnvelopePage() {
                                 <p className="text-[10px] font-bold truncate max-w-[110px]">{poz.anvelopa.marca} {poz.anvelopa.dimensiune}</p>
                                 <p className="text-[9px] font-bold text-sage-600 font-mono">SN: {poz.anvelopa.serieAnvelopa || 'N/A'}</p>
                                 <p className="text-[10px] font-extrabold text-sapphire-900 font-mono bg-sapphire-100/70 px-1 py-0.5 rounded">
-                                  Rulaj: {Math.round(totalKmRulati).toLocaleString('ro-RO')} KM
+                                  Rulaj: {Math.round(totalKmRulati).toLocaleString('ro-RO')} {isAxMth ? 'mTH' : 'KM'}
                                 </p>
+                                {baseMountAx > 0 && (
+                                  <div className="text-[9px] text-sage-600">
+                                    Montat:{' '}
+                                    <ContorValue
+                                      value={baseMountAx}
+                                      unit={hartaAxe?.tipMasurare || 'KM'}
+                                      sursa={poz.anvelopa.sursaContorMontare}
+                                      detalii={poz.anvelopa.sursaContorMontareDetalii}
+                                    />
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <p className="text-[10px] italic font-semibold text-slate-500 py-2">LIPSĂ / LIBER</p>
@@ -1211,18 +1245,25 @@ export default function AnvelopePage() {
                 <div>
                   <label className="text-sage-700 block mb-1 font-extrabold text-sapphire-900 flex items-center space-x-1">
                     <Ruler className="w-3.5 h-3.5 text-sapphire-500" />
-                    <span>Index Contor la Montare ({['MTH', 'ORE', 'ORE_MTH'].includes(String(targetVehiculObj?.tipMasurare || '').toUpperCase()) ? 'Ore mTH' : 'KM'}): *
+                    <span>
+                      Index Contor la Montare ({['MTH', 'ORE', 'ORE_MTH'].includes(String(targetVehiculObj?.tipMasurare || '').toUpperCase()) ? 'Ore mTH' : 'KM'}):{' '}
+                      <span className="font-normal text-sage-500">(opțional)</span>
                     </span>
                   </label>
                   <input
                     type="number"
-                    required
                     min="0"
+                    step="any"
                     value={mountContor}
                     onChange={(e) => setMountContor(e.target.value === '' ? '' : Number(e.target.value))}
-                    placeholder="ex: 125000"
-                    className="w-full bg-white border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold"
+                    placeholder="Opțional — lăsați gol pt. estimare/interpolare"
+                    className="w-full bg-white border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold placeholder:font-sans placeholder:font-medium placeholder:text-sage-400"
                   />
+                  {Number(targetVehiculObj?.valoareContorCurent || 0) > 0 && (
+                    <p className="text-[10px] text-sage-600 mt-1">
+                      Ultimul contor vehicul: <span className="font-mono font-bold">{Number(targetVehiculObj.valoareContorCurent).toLocaleString('ro-RO')} {targetVehiculObj?.tipMasurare || 'KM'}</span> (dacă lăsați gol, se calculează automat pe data montării).
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1565,7 +1606,16 @@ export default function AnvelopePage() {
             <div className="p-4 bg-morning-100 rounded-2xl border border-morning-200 text-xs space-y-1.5">
               <p className="font-extrabold text-sapphire-900 text-sm">{demountPozitie.anvelopa.marca} {demountPozitie.anvelopa.model} ({demountPozitie.anvelopa.dimensiune})</p>
               <p className="text-sage-700 font-mono"><strong>Serie:</strong> {demountPozitie.anvelopa.serieAnvelopa} | <strong>Poziție curentă:</strong> {getLabelPozitie(demountPozitie).titlu} ({getLabelPozitie(demountPozitie).descriere})</p>
-              <p className="text-sage-700 font-mono"><strong>Index Montare inițial:</strong> {demountPozitie.anvelopa.kilometrajMontare || 0} KM</p>
+              <p className="text-sage-700 font-mono flex items-center flex-wrap gap-1">
+                <strong>Index Montare inițial:</strong>
+                <ContorValue
+                  value={/MTH|ORE|HOUR/i.test(String(hartaAxe?.tipMasurare || '')) ? demountPozitie.anvelopa.oreMontare : demountPozitie.anvelopa.kilometrajMontare}
+                  unit={hartaAxe?.tipMasurare || 'KM'}
+                  sursa={demountPozitie.anvelopa.sursaContorMontare}
+                  detalii={demountPozitie.anvelopa.sursaContorMontareDetalii}
+                  emptyText="Nespecificat"
+                />
+              </p>
             </div>
 
             <form onSubmit={handleConfirmDemount} className="space-y-3 text-xs">
@@ -1689,19 +1739,29 @@ export default function AnvelopePage() {
 
               <div>
                 <label className="text-sage-700 block mb-1 font-extrabold text-sapphire-900">
-                  Index Contor la Intervenție (KM / mTH): *
+                  Index Contor la Intervenție ({hartaAxe?.tipMasurare || 'KM'}):{' '}
+                  <span className="font-normal text-sage-500">(opțional)</span>
                 </label>
                 <input
                   type="number"
-                  required
                   min="0"
+                  step="any"
                   value={demountContor}
-                  onChange={(e) => setDemountContor(Number(e.target.value))}
-                  className="w-full bg-morning-100 border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold text-sm"
+                  onChange={(e) => setDemountContor(e.target.value)}
+                  placeholder="Opțional — lăsați gol pt. estimare/interpolare automată"
+                  className="w-full bg-morning-100 border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold text-sm placeholder:font-sans placeholder:font-medium placeholder:text-sage-400"
                 />
                 <div className="mt-1 flex items-center justify-between text-[11px] font-bold text-sapphire-800 bg-sapphire-50 p-2 rounded-lg border border-sapphire-200">
-                  <span>KM rulați pe acest vehicul:</span>
-                  <span className="font-mono font-extrabold">+{Math.max(0, demountContor - (demountPozitie.anvelopa.kilometrajMontare || 0)).toLocaleString('ro-RO')} KM</span>
+                  <span>Rulaj estimat pe acest vehicul:</span>
+                  {demountContor.trim() !== '' && Number(demountContor) > 0 ? (
+                    <span className="font-mono font-extrabold">
+                      +{Math.max(0, Number(demountContor) - Number((/MTH|ORE|HOUR/i.test(String(hartaAxe?.tipMasurare || '')) ? demountPozitie.anvelopa.oreMontare : demountPozitie.anvelopa.kilometrajMontare) || 0)).toLocaleString('ro-RO')} {hartaAxe?.tipMasurare || 'KM'}
+                    </span>
+                  ) : (
+                    <span className="font-sans font-medium text-slate-500">
+                      Se calculează automat pe data intervenției
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1874,8 +1934,13 @@ export default function AnvelopePage() {
                               <td className="p-2.5 font-mono font-bold text-sapphire-900 whitespace-nowrap">
                                 <span className="px-2 py-0.5 rounded bg-morning-200">{h.pozitieSursaCod}</span>  <span className="px-2 py-0.5 rounded bg-sapphire-100 text-sapphire-900">{h.pozitieDestCod}</span>
                               </td>
-                              <td className="p-2.5 font-mono font-extrabold text-sapphire-900">
-                                {h.valoareContor?.toLocaleString('ro-RO')} KM
+                              <td className="p-2.5 font-mono whitespace-nowrap">
+                                <ContorValue
+                                  value={h.valoareContor}
+                                  unit={h.tipMasurare || h.vehicul?.tipMasurare || 'KM'}
+                                  sursa={h.sursaContor}
+                                  detalii={h.sursaContorDetalii}
+                                />
                               </td>
                               <td className="p-2.5 font-semibold text-slate-700">
                                 {h.operator}
@@ -1960,17 +2025,23 @@ export default function AnvelopePage() {
 
               <div>
                 <label className="text-sage-700 block mb-1 font-extrabold text-sapphire-900">
-                  Index Contor (KM / mTH) la Rotire: *
+                  Index Contor ({hartaAxe?.tipMasurare || 'KM'}) la Rotire:{' '}
+                  <span className="font-normal text-sage-500">(opțional)</span>
                 </label>
                 <input
                   type="number"
-                  required
-                  min="1"
-                  value={permutareValoareContor || hartaAxe?.valoareContorCurent || ''}
-                  onChange={(e) => setPermutareValoareContor(Number(e.target.value))}
-                  placeholder="ex: 125000"
-                  className="w-full bg-morning-100 border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold"
+                  min="0"
+                  step="any"
+                  value={permutareValoareContor}
+                  onChange={(e) => setPermutareValoareContor(e.target.value)}
+                  placeholder="Opțional — lăsați gol pt. estimare/interpolare automată"
+                  className="w-full bg-morning-100 border border-morning-200 rounded-xl p-2.5 text-sapphire-900 font-mono font-extrabold placeholder:font-sans placeholder:font-medium placeholder:text-sage-400"
                 />
+                {Number(hartaAxe?.valoareContorCurent || 0) > 0 && (
+                  <p className="text-[10px] text-sage-600 mt-1">
+                    Ultimul contor cunoscut: <span className="font-mono font-bold">{Number(hartaAxe.valoareContorCurent).toLocaleString('ro-RO')} {hartaAxe?.tipMasurare || 'KM'}</span>.
+                  </p>
+                )}
               </div>
 
               <div>

@@ -6,6 +6,7 @@ import {
   generateBonuriPdf,
   generateRaportLunarPdf,
 } from './combustibil.pdf';
+import { recalculateInterpolatedCountersForVehicle } from '../common/contor-interpolation.utils';
 
 // Fallback-only rules for brand-new / unallocated vehicles (DB Administrare assignment ALWAYS takes precedence!)
 const COMPANY_RULES: Record<string, string[]> = {
@@ -1498,7 +1499,7 @@ export class CombustibilService {
                 where: { id: activeCoupling.semiremorca.id },
                 data: { valoareContorCurent: semiNew, dataInregistrareContor: entry.dt },
               });
-              await tx.istoricContorVehicul.create({
+                await tx.istoricContorVehicul.create({
                 data: {
                   vehiculId: activeCoupling.semiremorca.id,
                   tipContor: 'KM',
@@ -1509,8 +1510,10 @@ export class CombustibilService {
                   observatii: `Rulaj acumulat automat la alimentare Cap Tractor ${fv.numarIntern}: +${delta} KM`,
                 },
               });
+              await recalculateInterpolatedCountersForVehicle(tx, activeCoupling.semiremorca.id, 'KM');
             }
           }
+          await recalculateInterpolatedCountersForVehicle(tx, fv.id, 'KM');
         });
 
         kmSyncSummary.updatedCount++;

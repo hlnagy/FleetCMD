@@ -12,6 +12,11 @@ import {
   isMthTipMasurare,
   resolveFluidRuleCounterConfig,
 } from '../common/fluid.utils';
+import {
+  recalculateInterpolatedCountersForVehicle,
+  resolveCounterForVehicleAtDate,
+  SursaContor,
+} from '../common/contor-interpolation.utils';
 import * as fs from 'fs';
 import * as path from 'path';
 const AdmZip = require('adm-zip');
@@ -447,6 +452,9 @@ export class AnomaliiService {
       const matchingLogs = completariList.filter((c) => c.tipLichid === cfg.tipLichid);
       const isPiece = isConsumablePieceNorm(cfg.tipLichid);
       const ultimaCompletare = matchingLogs[0] || null;
+      const ultimulSchimbLog = matchingLogs.find((c) =>
+        String(c.tipOperatiune || '').toUpperCase().includes('SCHIMB'),
+      );
       const totalSchimburiInregistrate = matchingLogs.filter((c) =>
         String(c.tipOperatiune || '').toUpperCase().includes('SCHIMB'),
       ).length;
@@ -466,6 +474,8 @@ export class AnomaliiService {
         ...cfg,
         isConsumablePiece: isPiece,
         ultimulSchimbEstimat: Boolean(cfg.ultimulSchimbEstimat),
+        ultimulSchimbSursaContor: ultimulSchimbLog?.sursaContor || (cfg.ultimulSchimbContor > 0 ? 'MANUAL' : 'NESPECIFICAT'),
+        ultimulSchimbSursaDetalii: ultimulSchimbLog?.sursaContorDetalii || null,
         trackingMode,
         unitateMasura,
         currentContor,
@@ -532,11 +542,6 @@ export class AnomaliiService {
     const unitLabel = useMthCounter ? 'mTH' : 'KM';
 
     const inputContor = Number(data.valoareContor || 0);
-    const currentMeterVal = useMthCounter
-      ? getEffectiveMthCounter(vehicul)
-      : Number(vehicul.valoareContorCurent || 0);
-    const effectiveContor = inputContor > 0 ? inputContor : currentMeterVal;
-
     let dataOp = new Date();
     if (data.dataOperatiune) {
       if (typeof data.dataOperatiune === 'string' && data.dataOperatiune.includes('-')) {
@@ -549,6 +554,20 @@ export class AnomaliiService {
       } else {
         dataOp = new Date(data.dataOperatiune);
       }
+    }
+
+    let effectiveContor = 0;
+    let effectiveSursaContor: SursaContor = 'NESPECIFICAT';
+    let effectiveSursaDetalii: string | null = null;
+    if (inputContor > 0) {
+      effectiveContor = inputContor;
+      effectiveSursaContor = 'MANUAL';
+      effectiveSursaDetalii = null;
+    } else {
+      const est = await resolveCounterForVehicleAtDate(this.prisma, vehicul.id, dataOp, unitCode);
+      effectiveContor = est.valoare;
+      effectiveSursaContor = est.sursaContor;
+      effectiveSursaDetalii = est.detalii;
     }
 
     const isPieceNorm = isConsumablePieceNorm(data.tipLichid);
@@ -603,6 +622,7 @@ export class AnomaliiService {
 
         const qtyUnit = getNormUnitMeasure(data.tipLichid, articolUlei?.unitateMasura);
 
+        let coupledSemiIdToRecalc: string | null = null;
         if (inputContor > 0) {
           await tx.istoricContorVehicul.create({
             data: {
@@ -652,6 +672,7 @@ export class AnomaliiService {
                     observatii: `Rulaj acumulat automat la ${resolvedTipOperatiune} Cap Tractor ${vehicul.numarIntern}: +${delta} KM`,
                   },
                 });
+                coupledSemiIdToRecalc = activeCoupling.semiremorca.id;
               }
             }
 
@@ -674,6 +695,8 @@ export class AnomaliiService {
             costTotal,
             valoareContor: effectiveContor,
             unitateContor: unitCode,
+            sursaContor: effectiveSursaContor,
+            sursaContorDetalii: effectiveSursaDetalii,
             dataCompletare: dataOp,
             mecanic: data.mecanic || 'Atelier',
             observatii: data.observatii,
@@ -703,6 +726,13 @@ export class AnomaliiService {
               pragAvertizareLuni: catNorm?.pragAvertizareLuni ?? null,
             },
           });
+        }
+
+        if (inputContor > 0) {
+          await recalculateInterpolatedCountersForVehicle(tx, vehicul.id, unitCode);
+          if (coupledSemiIdToRecalc) {
+            await recalculateInterpolatedCountersForVehicle(tx, coupledSemiIdToRecalc, 'KM');
+          }
         }
 
         return { completare, articolUlei, fifoResult, pretPerLitru, costTotal, qtyUnit };
@@ -1143,6 +1173,8 @@ export class AnomaliiService {
         data: { valoareContorCurent: valoare, dataInregistrareContor: dataReg },
       });
     }
+
+    await recalculateInterpolatedCountersForVehicle(this.prisma, vehicul.id, tipContor);
 
     return inregistrare;
   }

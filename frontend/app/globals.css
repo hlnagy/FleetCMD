@@ -1234,6 +1234,12 @@ html[data-font-size="large"] {
     border-color: #cbd5e1 !important;
   }
 
+  #printable-a4-area .contor-estimated-print,
+  html.dark #printable-a4-area .contor-estimated-print,
+  html.gray #printable-a4-area .contor-estimated-print {
+    color: #64748b !important;
+  }
+
   /* Ascundere elemente de navigare și interactive */
   header, nav, footer, .print\:hidden, input[type="text"], input[type="search"] {
     display: none !important;

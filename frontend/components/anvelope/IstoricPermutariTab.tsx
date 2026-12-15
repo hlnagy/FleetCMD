@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState, useEffect } from 'react';
 import FilterableSelect from '@/components/FilterableSelect';
+import ContorValue from '@/components/ContorValue';
 import {
   Search,
   X,
@@ -1014,8 +1015,13 @@ export default function IstoricPermutariTab({
                       )}
                     </td>
 
-                    <td className="p-3 whitespace-nowrap text-right font-mono font-extrabold text-sapphire-900">
-                      {ev.contorFormatted}
+                    <td className="p-3 whitespace-nowrap text-right font-mono">
+                      <ContorValue
+                        value={ev.contorNum > 0 ? ev.contorNum : 0}
+                        unit={ev.raw?.tipMasurare || ev.raw?.vehicul?.tipMasurare || 'KM'}
+                        sursa={ev.raw?.sursaContor}
+                        detalii={ev.raw?.sursaContorDetalii}
+                      />
                     </td>
 
                     <td className="p-3 whitespace-nowrap text-right font-semibold text-sage-700">
@@ -1256,9 +1262,12 @@ export default function IstoricPermutariTab({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-3 lg:justify-end shrink-0 text-xs">
-                            <span className="font-mono font-extrabold text-sapphire-900">
-                              {ev.contorFormatted}
-                            </span>
+                            <ContorValue
+                              value={ev.contorNum > 0 ? ev.contorNum : 0}
+                              unit={ev.raw?.tipMasurare || ev.raw?.vehicul?.tipMasurare || 'KM'}
+                              sursa={ev.raw?.sursaContor}
+                              detalii={ev.raw?.sursaContorDetalii}
+                            />
                             <span className="text-sage-700 font-semibold">{ev.operatorLabel}</span>
                           </div>
                         </div>

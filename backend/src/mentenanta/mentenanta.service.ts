@@ -12,7 +12,14 @@ import {
   syncFluidCompletariForComanda,
   removeFluidCompletariForComanda,
   resolveFluidRuleCounterConfig,
+  isDualMthVehicle,
 } from '../common/fluid.utils';
+import {
+  normalizeTipContor,
+  recalculateInterpolatedCountersForVehicle,
+  resolveCounterForVehicleAtDate,
+  SursaContor,
+} from '../common/contor-interpolation.utils';
 
 @Injectable()
 export class MentenantaService {
@@ -727,19 +734,28 @@ export class MentenantaService {
         // 1. Validăm STRICT anvelopele și stocul cumulativ (incl. rezervările din alte comenzi deschise) ÎNAINTE de orice scriere
         const articolMap = await this.validateOrderElementsStockAndTires(elementeData, { tx });
 
-        // 2. Înregistrăm KM / mTH pe vehicul și în istoric EXCLUSIV dacă utilizatorul a introdus o valoare > 0
+        // 2. Înregistrăm KM / mTH pe vehicul și în istoric EXCLUSIV dacă utilizatorul a introdus o valoare > 0 (MANUAL)
+        const primaryTip = normalizeTipContor(vehicul.tipMasurare);
+        let finalContorVal = contorVal;
+        let finalSursaContor: SursaContor = 'MANUAL';
+        let finalSursaDetalii: string | null = null;
+
         if (contorVal > 0) {
-          await tx.vehicul.update({
-            where: { id: data.vehiculId },
-            data: {
-              valoareContorCurent: Math.max(vehicul.valoareContorCurent, contorVal),
-              dataInregistrareContor: dataDeschidereFinal,
-            },
-          });
+          const curVehContor = Number(vehicul.valoareContorCurent || 0);
+          if (contorVal >= curVehContor) {
+            await tx.vehicul.update({
+              where: { id: data.vehiculId },
+              data: {
+                valoareContorCurent: contorVal,
+                dataInregistrareContor: dataDeschidereFinal,
+              },
+            });
+          }
 
           await tx.istoricContorVehicul.create({
             data: {
               vehiculId: data.vehiculId,
+              tipContor: primaryTip,
               valoareContor: contorVal,
               dataInregistrare: dataDeschidereFinal,
               sursa: 'SERVICE',
@@ -747,6 +763,12 @@ export class MentenantaService {
               observatii: data.observatii || `Deschidere Comandă de Lucru (${contorVal} ${vehicul.tipMasurare})`,
             },
           });
+        } else {
+          // Utilizatorul a lăsat gol -> NU scriem în IstoricContorVehicul / Vehicul; rezolvăm estimare / interpolare
+          const est = await resolveCounterForVehicleAtDate(tx, data.vehiculId, dataDeschidereFinal, primaryTip);
+          finalContorVal = est.valoare;
+          finalSursaContor = est.sursaContor;
+          finalSursaDetalii = est.detalii;
         }
 
         // 3. Generare număr comandă fără riscul de coliziune cu numere existente
@@ -812,13 +834,15 @@ export class MentenantaService {
           }),
         );
 
-        return tx.comandaLucru.create({
+        const createdComanda = await tx.comandaLucru.create({
           data: {
             numarComanda,
             vehiculId: data.vehiculId,
             mecanicResponsabil: data.mecanicResponsabil,
             observatii: data.observatii,
-            valoareContorLaExecutie: contorVal,
+            valoareContorLaExecutie: finalContorVal,
+            sursaContor: finalSursaContor,
+            sursaContorDetalii: finalSursaDetalii,
             stare: 'IN_LUCRU',
             dataDeschidere: dataDeschidereFinal,
             elementeComanda: {
@@ -840,6 +864,12 @@ export class MentenantaService {
             vehicul: true,
           },
         });
+
+        if (contorVal > 0) {
+          await recalculateInterpolatedCountersForVehicle(tx, data.vehiculId, primaryTip);
+        }
+
+        return createdComanda;
       },
       { timeout: 20000 },
     );
@@ -1014,7 +1044,23 @@ export class MentenantaService {
           }
         }
 
-        const comandaContor = Number(comanda.valoareContorLaExecutie || 0);
+        // Dacă devizul nu are contor MANUAL, recalculăm imediat pe baza dataFinalizare
+        const primaryTip = normalizeTipContor(comanda.vehicul?.tipMasurare);
+        let comandaContor = Number(comanda.valoareContorLaExecutie || 0);
+        let finalSursaContor: SursaContor = (comanda.sursaContor as SursaContor) || 'NESPECIFICAT';
+        let finalSursaDetalii: string | null = comanda.sursaContorDetalii || null;
+
+        if (finalSursaContor !== 'MANUAL') {
+          const estFin = await resolveCounterForVehicleAtDate(
+            tx,
+            comanda.vehiculId,
+            effectiveDataFinalizare,
+            primaryTip,
+          );
+          comandaContor = estFin.valoare;
+          finalSursaContor = estFin.sursaContor;
+          finalSursaDetalii = estFin.detalii;
+        }
 
         // 2. Deducere atomică FIFO + sincronizare ComponentaSerializata (IN_STOC -> MONTAT) + reset sarcini
         for (const elem of comanda.elementeComanda) {
@@ -1083,6 +1129,8 @@ export class MentenantaService {
 
         // 3. AUTOMATIC ALERT BASELINE RESET: Match work order elements with RegulaAlertaMentenanta rules
         const reguli = await tx.regulaAlertaMentenanta.findMany({ where: { stare: 'ACTIV' } });
+        const dualMthVeh = isDualMthVehicle(comanda.vehicul);
+        let dualMthEstVal: number | null = null;
         for (const elem of comanda.elementeComanda) {
           const descLower = elem.descriere.toLowerCase();
           for (const reg of reguli) {
@@ -1090,8 +1138,26 @@ export class MentenantaService {
               descLower.includes(reg.denumireOperatiune.toLowerCase()) ||
               reg.denumireOperatiune.toLowerCase().includes(descLower)
             ) {
+              const regIsMth = String(reg.tipTrigger || '').toUpperCase() === 'MTH';
+              let regContor = comandaContor;
+              if (regIsMth && dualMthVeh && primaryTip === 'KM') {
+                if (dualMthEstVal === null) {
+                  const mthEst = await resolveCounterForVehicleAtDate(
+                    tx,
+                    comanda.vehiculId,
+                    effectiveDataFinalizare,
+                    'MTH',
+                  );
+                  dualMthEstVal = mthEst.valoare;
+                }
+                regContor = dualMthEstVal;
+              }
               const fallbackContor =
-                comandaContor > 0 ? comandaContor : comanda.vehicul?.valoareContorCurent || 0;
+                regContor > 0
+                  ? regContor
+                  : regIsMth && dualMthVeh && primaryTip === 'KM'
+                  ? Number(comanda.vehicul?.oreFunctionareCurent || 0)
+                  : Number(comanda.vehicul?.valoareContorCurent || 0);
               await tx.executieRegulaVehicul.upsert({
                 where: {
                   vehiculId_regulaAlertaId: {
@@ -1100,7 +1166,7 @@ export class MentenantaService {
                   },
                 },
                 update: {
-                  ...(comandaContor > 0 ? { ultimulSchimbContor: comandaContor } : {}),
+                  ...(regContor > 0 ? { ultimulSchimbContor: regContor } : {}),
                   ultimulSchimbData: effectiveDataFinalizare,
                   observatii: `Resetat automat prin finalizare Comandă de Lucru ${comanda.numarComanda}`,
                 },
@@ -1116,12 +1182,19 @@ export class MentenantaService {
           }
         }
 
-        // 4. Marcăm comanda FINALIZAT și sincronizăm înregistrările de fluide în aceeași tranzacție
+        // 4. Marcăm comanda FINALIZAT (cu contorul recalculat pe dataFinalizare) și sincronizăm fluidele
         const updatedComanda = await tx.comandaLucru.update({
           where: { id: comandaId },
           data: {
             stare: 'FINALIZAT',
             dataFinalizare: effectiveDataFinalizare,
+            ...(comanda.sursaContor !== 'MANUAL'
+              ? {
+                  valoareContorLaExecutie: comandaContor,
+                  sursaContor: finalSursaContor,
+                  sursaContorDetalii: finalSursaDetalii,
+                }
+              : {}),
           },
         });
 
@@ -1269,11 +1342,26 @@ export class MentenantaService {
 
         await removeFluidCompletariForComanda(tx, comandaId);
 
+        let devalContorPatch: Record<string, any> = {};
+        if (comanda.sursaContor !== 'MANUAL') {
+          const estOpen = await resolveCounterForVehicleAtDate(
+            tx,
+            comanda.vehiculId,
+            comanda.dataDeschidere,
+          );
+          devalContorPatch = {
+            valoareContorLaExecutie: estOpen.valoare,
+            sursaContor: estOpen.sursaContor,
+            sursaContorDetalii: estOpen.detalii,
+          };
+        }
+
         return tx.comandaLucru.update({
           where: { id: comandaId },
           data: {
             stare: 'DEVALIDAT',
             dataFinalizare: null,
+            ...devalContorPatch,
           },
         });
       },
@@ -1379,11 +1467,75 @@ export class MentenantaService {
           });
         }
 
+        // Rezolvăm sursa și valoarea contorului conform regulii MANUAL vs. automat (ULTIMUL_CUNOSCUT / INTERPOLAT)
+        const prevContor = Number(comanda.valoareContorLaExecutie || 0);
+        const prevSursa = (comanda.sursaContor as SursaContor) || 'NESPECIFICAT';
+        const effectiveFinalizareNext =
+          parsedDataFinalizare !== undefined ? parsedDataFinalizare : comanda.dataFinalizare;
+        const effectiveDeschidereNext = parsedDataDeschidere || comanda.dataDeschidere;
+        const effectiveRefDate = effectiveFinalizareNext || effectiveDeschidereNext || new Date();
+
+        let nextContorVal: number | undefined = undefined;
+        let nextSursaContor: SursaContor | undefined = undefined;
+        let nextSursaDetalii: string | null | undefined = undefined;
+        let insertedNewAuthenticAnchor = false;
+        let anchorTipContor: 'KM' | 'MTH' = 'KM';
+
+        if (parsedContor !== undefined) {
+          if (parsedContor > 0) {
+            // Utilizatorul a introdus explicit un contor > 0 -> devine MANUAL și ancorează în IstoricContorVehicul
+            nextContorVal = parsedContor;
+            nextSursaContor = 'MANUAL';
+            nextSursaDetalii = null;
+
+            if (prevSursa !== 'MANUAL' || parsedContor !== prevContor) {
+              const vehicul = await tx.vehicul.findUnique({ where: { id: comanda.vehiculId } });
+              if (vehicul) {
+                anchorTipContor = normalizeTipContor(vehicul.tipMasurare);
+                const currentVehContor = Number(vehicul.valoareContorCurent || 0);
+                if (parsedContor >= currentVehContor) {
+                  await tx.vehicul.update({
+                    where: { id: comanda.vehiculId },
+                    data: {
+                      valoareContorCurent: parsedContor,
+                      dataInregistrareContor: effectiveRefDate,
+                    },
+                  });
+                }
+                await tx.istoricContorVehicul.create({
+                  data: {
+                    vehiculId: comanda.vehiculId,
+                    tipContor: anchorTipContor,
+                    valoareContor: parsedContor,
+                    dataInregistrare: effectiveRefDate,
+                    sursa: 'SERVICE',
+                    operator: data.mecanicResponsabil || comanda.mecanicResponsabil || 'Atelier Intern',
+                    observatii: `Actualizare contor pe Comandă de Lucru ${comanda.numarComanda} (${parsedContor} ${vehicul.tipMasurare})`,
+                  },
+                });
+                insertedNewAuthenticAnchor = true;
+              }
+            }
+          } else {
+            // Câmpul manual a fost lăsat gol (sau șters la 0) -> calculăm estimare/interpolare fără a atinge IstoricContorVehicul
+            const est = await resolveCounterForVehicleAtDate(tx, comanda.vehiculId, effectiveRefDate);
+            nextContorVal = est.valoare;
+            nextSursaContor = est.sursaContor;
+            nextSursaDetalii = est.detalii;
+          }
+        } else if (hasDateUpdate && prevSursa !== 'MANUAL') {
+          // S-a modificat dataDeschidere / dataFinalizare pe un deviz fără contor MANUAL -> recalculăm imediat pe noua dată
+          const est = await resolveCounterForVehicleAtDate(tx, comanda.vehiculId, effectiveRefDate);
+          nextContorVal = est.valoare;
+          nextSursaContor = est.sursaContor;
+          nextSursaDetalii = est.detalii;
+        }
+
         if (
           data.mecanicResponsabil ||
           data.observatii !== undefined ||
           hasDateUpdate ||
-          parsedContor !== undefined
+          nextContorVal !== undefined
         ) {
           await tx.comandaLucru.update({
             where: { id: comandaId },
@@ -1392,43 +1544,37 @@ export class MentenantaService {
               ...(data.observatii !== undefined ? { observatii: data.observatii } : {}),
               ...(parsedDataDeschidere ? { dataDeschidere: parsedDataDeschidere } : {}),
               ...(parsedDataFinalizare !== undefined ? { dataFinalizare: parsedDataFinalizare } : {}),
-              ...(parsedContor !== undefined ? { valoareContorLaExecutie: parsedContor } : {}),
+              ...(nextContorVal !== undefined ? { valoareContorLaExecutie: nextContorVal } : {}),
+              ...(nextSursaContor !== undefined ? { sursaContor: nextSursaContor } : {}),
+              ...(nextSursaDetalii !== undefined ? { sursaContorDetalii: nextSursaDetalii } : {}),
             },
           });
         }
 
-        // Înregistrăm contorul pe vehicul & în istoric EXCLUSIV dacă utilizatorul a introdus o valoare > 0 nouă/modificată
-        const prevContor = Number(comanda.valoareContorLaExecutie || 0);
-        if (parsedContor !== undefined && parsedContor > 0 && parsedContor !== prevContor) {
-          const vehicul = await tx.vehicul.findUnique({ where: { id: comanda.vehiculId } });
-          if (vehicul) {
-            const effectiveContorDate = parsedDataDeschidere || comanda.dataDeschidere || new Date();
-            const currentVehContor = Number(vehicul.valoareContorCurent || 0);
-            if (parsedContor >= currentVehContor) {
-              await tx.vehicul.update({
-                where: { id: comanda.vehiculId },
+        if (insertedNewAuthenticAnchor) {
+          await recalculateInterpolatedCountersForVehicle(tx, comanda.vehiculId, anchorTipContor);
+        }
+
+        // Dacă s-a modificat data unui deviz FINALIZAT, sincronizăm automat fluidele, regulile și sarcinile asociate
+        if (comanda.stare === 'FINALIZAT' && hasDateUpdate) {
+          await syncFluidCompletariForComanda(tx, comandaId);
+          if (nextContorVal !== undefined && nextContorVal > 0 && nextContorVal !== prevContor) {
+            const execRows = await tx.executieRegulaVehicul.findMany({
+              where: {
+                vehiculId: comanda.vehiculId,
+                observatii: { contains: comanda.numarComanda },
+              },
+            });
+            for (const ex of execRows) {
+              await tx.executieRegulaVehicul.update({
+                where: { id: ex.id },
                 data: {
-                  valoareContorCurent: parsedContor,
-                  dataInregistrareContor: effectiveContorDate,
+                  ultimulSchimbContor: nextContorVal,
+                  ultimulSchimbData: effectiveRefDate,
                 },
               });
             }
-            await tx.istoricContorVehicul.create({
-              data: {
-                vehiculId: comanda.vehiculId,
-                valoareContor: parsedContor,
-                dataInregistrare: effectiveContorDate,
-                sursa: 'SERVICE',
-                operator: data.mecanicResponsabil || comanda.mecanicResponsabil || 'Atelier Intern',
-                observatii: `Actualizare contor pe Comandă de Lucru ${comanda.numarComanda} (${parsedContor} ${vehicul.tipMasurare})`,
-              },
-            });
           }
-        }
-
-        // Dacă s-a modificat data unui deviz FINALIZAT, sincronizăm automat și data completărilor/schimburilor de fluide asociate
-        if (comanda.stare === 'FINALIZAT' && hasDateUpdate) {
-          await syncFluidCompletariForComanda(tx, comandaId);
           return tx.comandaLucru.findUnique({
             where: { id: comandaId },
             include: { elementeComanda: true, vehicul: true },

@@ -142,10 +142,11 @@ function formatCategoryLabel(raw: string): string {
 
 function getEffectiveKm(a: any): number {
   const baseKm = Number(a?.rulajTotalKm) || 0;
-  const montareKm = Number(a?.kilometrajMontare) || 0;
+  const isMth = /MTH|ORE|HOUR/i.test(String(a?.vehicul?.tipMasurare || ''));
+  const montareKm = isMth ? Number(a?.oreMontare) || 0 : Number(a?.kilometrajMontare) || 0;
   const curentKm = Number(a?.vehicul?.valoareContorCurent) || 0;
 
-  if (a?.stare === 'MONTATA' && a?.vehicul && curentKm > montareKm) {
+  if (a?.stare === 'MONTATA' && a?.vehicul && montareKm > 0 && curentKm > montareKm) {
     return Math.max(0, baseKm + (curentKm - montareKm));
   }
   return Math.max(0, baseKm);

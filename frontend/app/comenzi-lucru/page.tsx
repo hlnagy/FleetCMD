@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { showConfirm } from '@/lib/swal';
 import DraggableModal from '@/components/DraggableModal';
+import ContorValue, { isEstimatedCounterSource } from '@/components/ContorValue';
 import { useTabWorkspace } from '@/lib/TabWorkspaceContext';
 import { isTireCategoryName, isTireItem } from '@/lib/tires';
 
@@ -254,6 +255,8 @@ export default function ComenziLucruPage() {
     dataDeschidere: string;
     contorValue: number;
     contorUnit: string;
+    contorSursa?: string;
+    contorDetalii?: string | null;
   } | null>(null);
   const [finalizeModalDate, setFinalizeModalDate] = useState<string>(() => getTodayInputDate());
   const [isConfirmingFinalize, setIsConfirmingFinalize] = useState(false);
@@ -646,6 +649,8 @@ export default function ComenziLucruPage() {
       dataDeschidere: openDate,
       contorValue: Number(cl.valoareContorLaExecutie || 0),
       contorUnit: isMthUnit(cl.vehiculTipMasurare) ? 'mTH' : (cl.vehiculTipMasurare || 'KM'),
+      contorSursa: cl.sursaContor || (Number(cl.valoareContorLaExecutie || 0) > 0 ? 'MANUAL' : 'NESPECIFICAT'),
+      contorDetalii: cl.sursaContorDetalii || null,
     });
   };
 
@@ -976,13 +981,14 @@ export default function ComenziLucruPage() {
     }
   };
 
-  // Open Edit Modal
+  // Open Edit Modal (câmpul manual KM/mTH rămâne GOL dacă sursa este estimată/interpolată, pt. a nu o converti accidental în MANUAL)
   const openEditModal = (cl: any) => {
     setShowEditModal(cl);
     const mecArr = cl.mecanicResponsabil ? cl.mecanicResponsabil.split(',').map((s: string) => s.trim()) : [];
     setEditDataDeschidere(toInputDateValue(cl.dataDeschidere));
     const existingContor = Number(cl.valoareContorLaExecutie || 0);
-    setEditValoareContor(existingContor > 0 ? String(existingContor) : '');
+    const isManualContor = cl.sursaContor === 'MANUAL';
+    setEditValoareContor(isManualContor && existingContor > 0 ? String(existingContor) : '');
     setEditMecanici(mecArr);
     setEditObservatii(cl.observatii || '');
     setEditElemente((cl.elementeComanda || []).map((el: any) => ({ ...el })));
@@ -1385,8 +1391,9 @@ export default function ComenziLucruPage() {
     }
 
     const today = getTodayInputDate();
-    const parsedEditContor =
-      editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+    const hasManualTyped = editValoareContor.trim() !== '' && Number(editValoareContor) > 0;
+    const parsedEditContor = hasManualTyped ? Math.max(0, Number(editValoareContor) || 0) : 0;
+    const isExistingEstimated = isEstimatedCounterSource(showEditModal.sursaContor);
     setFinalizeModalDate(editDataDeschidere && editDataDeschidere > today ? editDataDeschidere : today);
     setFinalizeModalTarget({
       mode: 'SAVE_AND_FINALIZE',
@@ -1394,8 +1401,18 @@ export default function ComenziLucruPage() {
       numarComanda: showEditModal.numarComanda,
       vehiculLabel: showEditModal.vehiculNumarIntern || showEditModal.vehiculInmatriculare || 'Utilaj',
       dataDeschidere: editDataDeschidere,
-      contorValue: parsedEditContor,
+      contorValue: hasManualTyped
+        ? parsedEditContor
+        : isExistingEstimated
+        ? Number(showEditModal.valoareContorLaExecutie || 0)
+        : 0,
       contorUnit: isMthUnit(showEditModal.vehiculTipMasurare) ? 'mTH' : (showEditModal.vehiculTipMasurare || 'KM'),
+      contorSursa: hasManualTyped
+        ? 'MANUAL'
+        : isExistingEstimated
+        ? showEditModal.sursaContor
+        : 'NESPECIFICAT',
+      contorDetalii: hasManualTyped ? null : (showEditModal.sursaContorDetalii || null),
     });
   };
 
@@ -2123,6 +2140,17 @@ export default function ComenziLucruPage() {
                       ) : (
                         <div className="text-periwinkle-700 font-bold mt-0.5">În Desfășurare</div>
                       )}
+                      {Number(cl.valoareContorLaExecutie || 0) > 0 && (
+                        <div className="mt-1 flex items-center space-x-1 text-[10.5px]">
+                          <span className="text-sage-600 font-semibold">Contor:</span>
+                          <ContorValue
+                            value={cl.valoareContorLaExecutie}
+                            unit={cl.vehiculTipMasurare}
+                            sursa={cl.sursaContor}
+                            detalii={cl.sursaContorDetalii}
+                          />
+                        </div>
+                      )}
                     </td>
 
                     <td className="p-3 min-w-[340px]">
@@ -2400,12 +2428,29 @@ export default function ComenziLucruPage() {
                     ) : null;
                   })()}
                   {(() => {
-                    const liveContor = editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+                    const hasManualTyped = editValoareContor.trim() !== '' && Number(editValoareContor) > 0;
                     const unitLbl = isMthUnit(showEditModal.vehiculTipMasurare) ? 'mTH' : (showEditModal.vehiculTipMasurare || 'KM');
-                    return liveContor > 0 ? (
-                      <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md font-mono font-bold border border-emerald-200">
-                        Contor: {liveContor.toLocaleString('ro-RO')} {unitLbl}
-                      </span>
+                    const isExistingEst = isEstimatedCounterSource(showEditModal.sursaContor);
+                    const badgeVal = hasManualTyped
+                      ? Math.max(0, Number(editValoareContor) || 0)
+                      : isExistingEst
+                      ? Number(showEditModal.valoareContorLaExecutie || 0)
+                      : 0;
+                    const badgeSursa = hasManualTyped
+                      ? 'MANUAL'
+                      : isExistingEst
+                      ? showEditModal.sursaContor
+                      : 'NESPECIFICAT';
+                    const badgeDetalii = hasManualTyped ? null : (showEditModal.sursaContorDetalii || null);
+                    return badgeVal > 0 ? (
+                      <ContorValue
+                        variant="badge"
+                        prefixLabel="Contor:"
+                        value={badgeVal}
+                        unit={unitLbl}
+                        sursa={badgeSursa}
+                        detalii={badgeDetalii}
+                      />
                     ) : null;
                   })()}
                 </div>
@@ -2416,11 +2461,22 @@ export default function ComenziLucruPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    const liveContor = editValoareContor.trim() !== '' ? Math.max(0, Number(editValoareContor) || 0) : 0;
+                    const hasManualTyped = editValoareContor.trim() !== '' && Number(editValoareContor) > 0;
+                    const isExistingEst = isEstimatedCounterSource(showEditModal.sursaContor);
                     setShowViewModal({
                       ...showEditModal,
                       dataDeschidere: editDataDeschidere || showEditModal.dataDeschidere,
-                      valoareContorLaExecutie: liveContor,
+                      valoareContorLaExecutie: hasManualTyped
+                        ? Math.max(0, Number(editValoareContor) || 0)
+                        : isExistingEst
+                        ? Number(showEditModal.valoareContorLaExecutie || 0)
+                        : 0,
+                      sursaContor: hasManualTyped
+                        ? 'MANUAL'
+                        : isExistingEst
+                        ? showEditModal.sursaContor
+                        : 'NESPECIFICAT',
+                      sursaContorDetalii: hasManualTyped ? null : (showEditModal.sursaContorDetalii || null),
                       mecanicResponsabil: editMecanici.join(', '),
                       observatii: editObservatii,
                       elementeComanda: editElemente,
@@ -2601,6 +2657,21 @@ export default function ComenziLucruPage() {
                             Mai mic decât ultimul contor ({currentVehContor.toLocaleString('ro-RO')} {editUnitLbl}).
                           </p>
                         )}
+                        {editValoareContor === '' &&
+                          isEstimatedCounterSource(showEditModal.sursaContor) &&
+                          Number(showEditModal.valoareContorLaExecutie || 0) > 0 && (
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 leading-tight pt-0.5">
+                              <span>
+                                {showEditModal.sursaContor === 'INTERPOLAT' ? 'Interpolat:' : 'Estimat temporar:'}
+                              </span>
+                              <ContorValue
+                                value={showEditModal.valoareContorLaExecutie}
+                                unit={editUnitLbl}
+                                sursa={showEditModal.sursaContor}
+                                detalii={showEditModal.sursaContorDetalii}
+                              />
+                            </div>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -3373,9 +3444,14 @@ export default function ComenziLucruPage() {
                 <p><strong>Serie Șasiu / VIN:</strong> {showViewModal.vehiculSerieSasiu}</p>
                 <p>
                   <strong>Contor la Execuție:</strong>{' '}
-                  {Number(showViewModal.valoareContorLaExecutie || 0) > 0
-                    ? `${Number(showViewModal.valoareContorLaExecutie).toLocaleString('ro-RO')} ${showViewModal.vehiculTipMasurare}`
-                    : 'Nespecificat (neînregistrat)'}
+                  <ContorValue
+                    variant="print"
+                    value={showViewModal.valoareContorLaExecutie}
+                    unit={showViewModal.vehiculTipMasurare}
+                    sursa={showViewModal.sursaContor}
+                    detalii={showViewModal.sursaContorDetalii}
+                    emptyText="Nespecificat (neînregistrat)"
+                  />
                 </p>
                 <p><strong>Data finalizare lucrare:</strong> {showViewModal.dataFinalizare ? new Date(showViewModal.dataFinalizare).toLocaleDateString('ro-RO') : 'În Desfășurare'}</p>
               </div>
@@ -4149,11 +4225,27 @@ export default function ComenziLucruPage() {
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sage-600 font-semibold">Contor la execuție:</span>
-                  <span className="font-mono font-bold text-sapphire-900">
-                    {finalizeModalTarget.contorValue > 0
-                      ? `${finalizeModalTarget.contorValue.toLocaleString('ro-RO')} ${finalizeModalTarget.contorUnit}`
-                      : 'Necompletat (nu se înregistrează)'}
-                  </span>
+                  {finalizeModalTarget.contorSursa === 'MANUAL' && finalizeModalTarget.contorValue > 0 ? (
+                    <ContorValue
+                      value={finalizeModalTarget.contorValue}
+                      unit={finalizeModalTarget.contorUnit}
+                      sursa="MANUAL"
+                    />
+                  ) : finalizeModalTarget.contorValue > 0 && isEstimatedCounterSource(finalizeModalTarget.contorSursa) ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <ContorValue
+                        value={finalizeModalTarget.contorValue}
+                        unit={finalizeModalTarget.contorUnit}
+                        sursa={finalizeModalTarget.contorSursa}
+                        detalii={finalizeModalTarget.contorDetalii}
+                      />
+                      <span className="text-[10px] text-slate-500 font-normal">(se recalculează la data finalizării)</span>
+                    </span>
+                  ) : (
+                    <span className="font-mono text-slate-500 font-medium">
+                      Necompletat (estimat automat pe data finalizării)
+                    </span>
+                  )}
                 </div>
               </div>
 
