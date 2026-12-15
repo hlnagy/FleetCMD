@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
+import { usePathname, useSearchParams } from 'next/navigation';
 import {
-  Bell, ShieldAlert, User, Search, Wrench, Truck, PackageCheck,
-  Droplets, FileText, CheckCircle2, ChevronDown, ChevronRight, X, RefreshCw, Menu,
-  Users, Settings, LogOut, Package, Sun, Moon, Sparkles,
+  Bell, ShieldAlert, Search, Wrench, Truck, PackageCheck,
+  Droplets, FileText, ChevronDown, X, RefreshCw, Menu,
+  Users, Settings, LogOut, Sun, Moon, Sparkles, Check,
   ShoppingCart, History, CircleDot, Building2, ShieldCheck, Clock, Gauge,
   Timer, FileCheck, Link2, BarChart3, ClipboardList, Fuel, Layers, UploadCloud
 } from 'lucide-react';
@@ -13,6 +14,7 @@ import { API_BASE_URL } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
 import { useTheme } from '../lib/ThemeContext';
 import { useTabWorkspace } from '../lib/TabWorkspaceContext';
+import { buildCurrentHref, isOpenInBackgroundTab, matchesNavHref } from '../lib/navMatching';
 
 interface NavGroup {
   name: string;
@@ -25,10 +27,77 @@ interface NavGroup {
   }[];
 }
 
+const NAV_GROUPS: NavGroup[] = [
+  {
+    name: 'Facturi',
+    icon: FileText,
+    items: [
+      { name: 'ANAF e-Factura', href: '/', icon: FileText, desc: 'Preluare automată din SPV & alocare directă' },
+      { name: 'Recepție Manuală', href: '/efactura?tab=manual', icon: ShoppingCart, desc: 'Introducere NIR / factură de la furnizori' },
+      { name: 'Istoric Facturi', href: '/efactura?tab=istoric', icon: History, desc: 'Arhivă facturi importate, sume și articole' },
+    ],
+  },
+  {
+    name: 'Mentenanță',
+    icon: Wrench,
+    items: [
+      { name: 'Deviz de Lucru', href: '/comenzi-lucru', icon: Wrench, desc: 'Devize reparații, mecanici, piese și manoperă' },
+      { name: 'Comenzi', href: '/comenzi', icon: ClipboardList, desc: 'Jurnal atelier: probleme, piese de comandat & sarcini' },
+      { name: 'Planificator Revizii', href: '/mentenanta', icon: Clock, desc: 'Intervale revizii km/ore, revizii recurente' },
+      { name: 'Anvelope', href: '/anvelope', icon: CircleDot, desc: 'Poziționare anvelope pe axe utilaje' },
+      { name: 'Uleiuri & Filtre', href: '/fluide', icon: Droplets, desc: 'Monitorizare norme uleiuri, fluide & filtre' },
+    ],
+  },
+  {
+    name: 'Flotă',
+    icon: Truck,
+    items: [
+      { name: 'Fișă Tehnică', href: '/fisa-tehnica', icon: Truck, desc: 'Parc auto complet, detalii tehnice, axe' },
+      { name: 'Actualizare KM', href: '/import-km', icon: Gauge, desc: 'Import contor din alimentări pompă carburant' },
+      { name: 'Ore Funcționare', href: '/ore-functionare', icon: Timer, desc: 'Înregistrare orar mTH / utilaje grele' },
+      { name: 'Documente Flotă', href: '/documente', icon: FileCheck, desc: 'ITP, RCA, CASCO, tahograf, roviniete' },
+      { name: 'Ansambluri', href: '/ansambluri', icon: Link2, desc: 'Asocieri cap tractor - semiremorcă' },
+    ],
+  },
+  {
+    name: 'Stocuri',
+    icon: PackageCheck,
+    items: [
+      { name: 'Depozite', href: '/stocuri?tab=depozite', icon: Building2, desc: 'Ateliere, magazii și transferuri interne' },
+      { name: 'Piese', href: '/stocuri?tab=stoc', icon: PackageCheck, desc: 'Nomenclator articole, consumabile, stoc FIFO' },
+      { name: 'Magazie Anvelope', href: '/stocuri?tab=anvelope_stoc', icon: CircleDot, desc: 'Anvelope cu serii unice și rulaj' },
+      { name: 'Garanții Componente', href: '/stocuri?tab=componente', icon: ShieldCheck, desc: 'Piese montate aflate în perioada de garanție' },
+    ],
+  },
+  {
+    name: 'Combustibil',
+    icon: Fuel,
+    items: [
+      { name: 'Panou Combustibil', href: '/combustibil', icon: Fuel, desc: 'Bazine carburant, stocuri firme & snapshot mobil' },
+      { name: 'Gestionare Stoc', href: '/combustibil?view=stoc', icon: Layers, desc: 'Operațiuni IN/OUT, duplicate & Undo/Redo' },
+      { name: 'Parc Auto (Combustibil)', href: '/combustibil?view=parc', icon: Truck, desc: 'Consum pe categorii & calculator eficiență' },
+      { name: 'Analiză Consum (MC)', href: '/combustibil?view=analiza', icon: BarChart3, desc: 'Eficiență producție Budila & Ghidfalău + PDF' },
+      { name: 'Import CSV (Seler)', href: '/combustibil?view=import', icon: UploadCloud, desc: 'Import pompă Seler, duplicate & sincronizare KM' },
+      { name: 'Rapoarte & Bonuri PDF', href: '/combustibil?view=rapoarte', icon: FileText, desc: 'Anexă bon consum & raport lunar cu serii pompă' },
+      { name: 'Administrare Combustibil', href: '/combustibil?view=admin', icon: Settings, desc: 'Firme, vehicule, categorii & gestiuni' },
+    ],
+  },
+  {
+    name: 'Rapoarte',
+    icon: BarChart3,
+    items: [
+      { name: 'Rapoarte Flotă', href: '/rapoarte', icon: BarChart3, desc: 'Costuri per km/mTH, consum ulei, grafice' },
+      { name: 'Alerte Active', href: '/alerte', icon: ShieldAlert, desc: 'Avertizări depășiri, stoc critic, documente expirate' },
+    ],
+  },
+];
+
 export default function TopNavigation() {
   const { user, logout, isCombustibilOnly } = useAuth();
   const { resolvedTheme, toggleTheme } = useTheme();
-  const { openTab, activeTabId } = useTabWorkspace();
+  const { tabs, openTab, activeTabId } = useTabWorkspace();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -50,70 +119,37 @@ export default function TopNavigation() {
   // Global sync status
   const [globalSyncStatus, setGlobalSyncStatus] = useState<any>(null);
 
-  const navGroups: NavGroup[] = [
-    {
-      name: 'Facturi',
-      icon: FileText,
-      items: [
-        { name: 'ANAF e-Factura', href: '/', icon: FileText, desc: 'Preluare automată din SPV & alocare directă' },
-        { name: 'Recepție Manuală', href: '/efactura?tab=manual', icon: ShoppingCart, desc: 'Introducere NIR / factură de la furnizori' },
-        { name: 'Istoric Facturi', href: '/efactura?tab=istoric', icon: History, desc: 'Arhivă facturi importate, sume și articole' },
-      ],
-    },
-    {
-      name: 'Mentenanță',
-      icon: Wrench,
-      items: [
-        { name: 'Deviz de Lucru', href: '/comenzi-lucru', icon: Wrench, desc: 'Devize reparații, mecanici, piese și manoperă' },
-        { name: 'Comenzi', href: '/comenzi', icon: ClipboardList, desc: 'Jurnal atelier: probleme, piese de comandat & sarcini' },
-        { name: 'Planificator Revizii', href: '/mentenanta', icon: Clock, desc: 'Intervale revizii km/ore, revizii recurente' },
-        { name: 'Anvelope', href: '/anvelope', icon: CircleDot, desc: 'Poziționare anvelope pe axe utilaje' },
-        { name: 'Uleiuri & Filtre', href: '/fluide', icon: Droplets, desc: 'Monitorizare norme uleiuri, fluide & filtre' },
-      ],
-    },
-    {
-      name: 'Flotă',
-      icon: Truck,
-      items: [
-        { name: 'Fișă Tehnică', href: '/fisa-tehnica', icon: Truck, desc: 'Parc auto complet, detalii tehnice, axe' },
-        { name: 'Actualizare KM', href: '/import-km', icon: Gauge, desc: 'Import contor din alimentări pompă carburant' },
-        { name: 'Ore Funcționare', href: '/ore-functionare', icon: Timer, desc: 'Înregistrare orar mTH / utilaje grele' },
-        { name: 'Documente Flotă', href: '/documente', icon: FileCheck, desc: 'ITP, RCA, CASCO, tahograf, roviniete' },
-        { name: 'Ansambluri', href: '/ansambluri', icon: Link2, desc: 'Asocieri cap tractor - semiremorcă' },
-      ],
-    },
-    {
-      name: 'Stocuri',
-      icon: PackageCheck,
-      items: [
-        { name: 'Depozite', href: '/stocuri?tab=depozite', icon: Building2, desc: 'Ateliere, magazii și transferuri interne' },
-        { name: 'Piese', href: '/stocuri?tab=stoc', icon: PackageCheck, desc: 'Nomenclator articole, consumabile, stoc FIFO' },
-        { name: 'Magazie Anvelope', href: '/stocuri?tab=anvelope_stoc', icon: CircleDot, desc: 'Anvelope cu serii unice și rulaj' },
-        { name: 'Garanții Componente', href: '/stocuri?tab=componente', icon: ShieldCheck, desc: 'Piese montate aflate în perioada de garanție' },
-      ],
-    },
-    {
-      name: 'Combustibil',
-      icon: Fuel,
-      items: [
-        { name: 'Panou Combustibil', href: '/combustibil', icon: Fuel, desc: 'Bazine carburant, stocuri firme & snapshot mobil' },
-        { name: 'Gestionare Stoc', href: '/combustibil?view=stoc', icon: Layers, desc: 'Operațiuni IN/OUT, duplicate & Undo/Redo' },
-        { name: 'Parc Auto (Combustibil)', href: '/combustibil?view=parc', icon: Truck, desc: 'Consum pe categorii & calculator eficiență' },
-        { name: 'Analiză Consum (MC)', href: '/combustibil?view=analiza', icon: BarChart3, desc: 'Eficiență producție Budila & Ghidfalău + PDF' },
-        { name: 'Import CSV (Seler)', href: '/combustibil?view=import', icon: UploadCloud, desc: 'Import pompă Seler, duplicate & sincronizare KM' },
-        { name: 'Rapoarte & Bonuri PDF', href: '/combustibil?view=rapoarte', icon: FileText, desc: 'Anexă bon consum & raport lunar cu serii pompă' },
-        { name: 'Administrare Combustibil', href: '/combustibil?view=admin', icon: Settings, desc: 'Firme, vehicule, categorii & gestiuni' },
-      ],
-    },
-    {
-      name: 'Rapoarte',
-      icon: BarChart3,
-      items: [
-        { name: 'Rapoarte Flotă', href: '/rapoarte', icon: BarChart3, desc: 'Costuri per km/mTH, consum ulei, grafice' },
-        { name: 'Alerte Active', href: '/alerte', icon: ShieldAlert, desc: 'Avertizări depășiri, stoc critic, documente expirate' },
-      ],
-    },
-  ];
+  const activeTabObj = useMemo(
+    () => tabs.find((t) => t.id === activeTabId),
+    [tabs, activeTabId],
+  );
+
+  const currentHref = useMemo(
+    () => buildCurrentHref(pathname, searchParams, activeTabObj?.href || activeTabId),
+    [pathname, searchParams, activeTabObj?.href, activeTabId],
+  );
+
+  const visibleNavGroups = useMemo(
+    () => NAV_GROUPS.filter((grp) => !(user?.rol === 'VIEWER' && grp.name.includes('Facturi'))),
+    [user?.rol],
+  );
+
+  const isSetariActive = matchesNavHref('/setari', currentHref);
+  const isSetariOpenInBackground = isOpenInBackgroundTab('/setari', tabs, activeTabId, currentHref);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveDropdown(null);
+        setIsNotificationsOpen(false);
+        setIsUserMenuOpen(false);
+        setIsSearchOpen(false);
+        setIsMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const fetchAlerte = async () => {
     try {
@@ -169,9 +205,19 @@ export default function TopNavigation() {
   const numMent = alerteList.filter((a) => a.categorieAlert === 'MENTENANTA_CONSUMABIL' || a.categorieAlert === 'SCURGERI_ULEI').length;
   const numDoc = alerteList.filter((a) => a.categorieAlert === 'DOCUMENTE_FLOTA' || a.categorieAlert === 'LICENTE_CUSTOM').length;
 
+  const openMenuItem = (item: { name: string; href: string }) => {
+    openTab({
+      href: item.href,
+      title: item.href.startsWith('/combustibil') ? 'Combustibil' : item.name,
+      iconName: item.href.startsWith('/combustibil') ? 'Fuel' : undefined,
+    });
+    setActiveDropdown(null);
+    setIsMobileMenuOpen(false);
+  };
+
   if (isCombustibilOnly) {
     return (
-      <header className="bg-white/95 dark:bg-slate-900/95 border-b border-morning-200 dark:border-slate-800 sticky top-0 z-40 backdrop-blur-md shadow-xs">
+      <header className="fleet-topbar sticky top-0 z-40 backdrop-blur-md">
         <div className="px-3 sm:px-5 h-14 flex items-center justify-between gap-3">
           {/* BRAND & LOGO (Exclusiv Combustibil) */}
           <div className="flex items-center space-x-3 shrink-0">
@@ -195,7 +241,7 @@ export default function TopNavigation() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="p-1.5 rounded-xl text-sage-600 dark:text-slate-400 hover:text-sapphire-900 dark:hover:text-white hover:bg-morning-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className="fleet-tab-action w-8 h-8"
               title="Comutator Temă (Luminos / Gris / Întunecat)"
             >
               {resolvedTheme === 'dark' ? (
@@ -225,28 +271,26 @@ export default function TopNavigation() {
               {isUserMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setIsUserMenuOpen(false)} />
-                  <div className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl shadow-xl p-2 z-50 text-xs font-bold divide-y divide-morning-100 dark:divide-slate-800 animate-scale-up">
-                    <div className="p-2 space-y-0.5">
+                  <div className="fleet-dd-panel absolute right-0 top-full mt-2 w-56 p-2 z-50 text-xs font-bold animate-scale-up">
+                    <div className="fleet-dd-header px-2.5 py-2 mb-1.5 space-y-0.5">
                       <p className="font-black text-sapphire-900 dark:text-white">{user?.nume}</p>
                       <p className="text-[10px] text-sage-500 font-mono">@{user?.username || 'motorina'}</p>
-                      <span className="inline-block mt-1 text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-cyan-100 text-cyan-800">
+                      <span className="inline-block mt-1 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800">
                         COMBUSTIBIL
                       </span>
                     </div>
 
-                    <div className="p-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsUserMenuOpen(false);
-                          logout();
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-50 text-rose-600 flex items-center space-x-2 cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Deconectare (Logout)</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUserMenuOpen(false);
+                        logout();
+                      }}
+                      className="fleet-dd-danger text-xs font-bold"
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                      <span>Deconectare (Logout)</span>
+                    </button>
                   </div>
                 </>
               )}
@@ -258,7 +302,7 @@ export default function TopNavigation() {
   }
 
   return (
-    <header className="bg-white/95 dark:bg-slate-900/95 border-b border-morning-200 dark:border-slate-800 sticky top-0 z-40 backdrop-blur-md shadow-xs">
+    <header className="fleet-topbar sticky top-0 z-40 backdrop-blur-md">
       <div className="px-3 sm:px-5 h-14 flex items-center justify-between gap-3">
         {/* BRAND & LOGO */}
         <div className="flex items-center space-x-3 shrink-0">
@@ -279,95 +323,123 @@ export default function TopNavigation() {
           </button>
         </div>
 
-        {/* MENIU ORIZONTAL PRINCIPAL CU DROPDOWN-URI ELEGANTE */}
-        <nav className="hidden lg:flex items-center space-x-1 flex-1 max-w-4xl">
-          {/* DROPDOWN GROUPS */}
-          {navGroups
-            .filter((grp) => !(user?.rol === 'VIEWER' && grp.name.includes('Facturi')))
-            .map((group) => {
-              const isOpen = activeDropdown === group.name;
-              const hasActiveChild = group.items.some((it) => it.href === activeTabId || it.href.split('?')[0] === activeTabId.split('?')[0]);
-              const GroupIcon = group.icon;
+        {/* MENIU ORIZONTAL PRINCIPAL CU IERARHIE CLARĂ & DROPDOWN-URI */}
+        <nav aria-label="Navigare principală" className="hidden lg:flex items-center gap-1 flex-1 max-w-4xl">
+          {visibleNavGroups.map((group) => {
+            const isOpen = activeDropdown === group.name;
+            const hasActiveChild = group.items.some((it) => matchesNavHref(it.href, currentHref));
+            const GroupIcon = group.icon;
 
-              return (
-                <div
-                  key={group.name}
-                  className="relative shrink-0"
-                  onMouseEnter={() => setActiveDropdown(group.name)}
-                  onMouseLeave={() => setActiveDropdown(null)}
+            const btnStateClass = hasActiveChild
+              ? 'fleet-nav-btn--active'
+              : isOpen
+              ? 'fleet-nav-btn--open'
+              : '';
+
+            return (
+              <div
+                key={group.name}
+                className="relative shrink-0"
+                onMouseEnter={() => setActiveDropdown(group.name)}
+                onMouseLeave={() => setActiveDropdown(null)}
+              >
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-current={hasActiveChild ? 'true' : undefined}
+                  onClick={() => setActiveDropdown(isOpen ? null : group.name)}
+                  className={`fleet-nav-btn ${btnStateClass}`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setActiveDropdown(isOpen ? null : group.name)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer whitespace-nowrap ${
-                      hasActiveChild
-                        ? 'bg-sapphire-50 dark:bg-slate-800 text-sapphire-900 dark:text-white font-black ring-1 ring-sapphire-200 dark:ring-slate-700'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-morning-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <GroupIcon className={`w-3.5 h-3.5 ${hasActiveChild ? 'text-sapphire-600 dark:text-cyan-400' : 'text-sage-500'}`} />
-                    <span>{group.name}</span>
-                    <ChevronDown className={`w-3 h-3 text-sage-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
-                  </button>
+                  <GroupIcon className="fleet-nav-icon w-3.5 h-3.5 shrink-0" />
+                  <span>{group.name}</span>
+                  <ChevronDown
+                    className={`fleet-nav-chevron w-3 h-3 shrink-0 ${isOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
 
-                  {/* MEGA / POPUP DROPDOWN MENIU */}
-                  {isOpen && (
-                    <div className="absolute left-0 top-full pt-1.5 z-50 w-72 animate-scale-up">
-                      <div className="bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2 divide-y divide-morning-100 dark:divide-slate-800">
-                        <div className="p-1 space-y-1">
-                          {group.items.map((item) => {
-                            const ItemIcon = item.icon;
-                            const isItemActive = activeTabId === item.href;
-                            return (
-                              <button
-                                key={item.href}
-                                type="button"
-                                onClick={() => {
-                                  openTab({
-                                    href: item.href,
-                                    title: item.href.startsWith('/combustibil') ? 'Combustibil' : item.name,
-                                    iconName: item.href.startsWith('/combustibil') ? 'Fuel' : undefined,
-                                  });
-                                  setActiveDropdown(null);
-                                }}
-                                className={`w-full flex items-start space-x-2.5 p-2 rounded-xl text-left transition cursor-pointer ${
-                                  isItemActive
-                                    ? 'bg-sapphire-50 dark:bg-slate-800 text-sapphire-900 dark:text-white font-extrabold'
-                                    : 'hover:bg-morning-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                                }`}
-                              >
-                                <div className="p-1.5 bg-morning-100 dark:bg-slate-800 rounded-lg text-sapphire-600 dark:text-cyan-400 shrink-0 mt-0.5">
-                                  <ItemIcon className="w-3.5 h-3.5" />
+                {/* POPUP ALMENÜ DROPDOWN */}
+                {isOpen && (
+                  <div className="absolute left-0 top-full pt-1.5 z-50 w-80 animate-scale-up">
+                    <div className="fleet-dd-panel p-2">
+                      <div className="fleet-dd-header px-2.5 pb-1.5 mb-1.5 flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
+                          <GroupIcon className="w-3 h-3 opacity-80" />
+                          <span>{group.name}</span>
+                        </span>
+                        <span className="text-[10px] font-semibold opacity-75">
+                          {group.items.length} {group.items.length === 1 ? 'modul' : 'module'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        {group.items.map((item) => {
+                          const ItemIcon = item.icon;
+                          const isItemActive = matchesNavHref(item.href, currentHref);
+                          const isOpenInBg = isOpenInBackgroundTab(item.href, tabs, activeTabId, currentHref);
+
+                          return (
+                            <button
+                              key={item.href}
+                              type="button"
+                              aria-current={isItemActive ? 'page' : undefined}
+                              onClick={() => openMenuItem(item)}
+                              className={`fleet-dd-item ${isItemActive ? 'fleet-dd-item--active' : ''}`}
+                            >
+                              <div className="fleet-dd-iconbox p-1.5 rounded-lg shrink-0 mt-0.5">
+                                <ItemIcon className="w-3.5 h-3.5" />
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className={`fleet-dd-title text-xs leading-tight truncate ${isItemActive ? 'font-extrabold' : 'font-bold'}`}>
+                                    {item.name}
+                                  </p>
+                                  {isItemActive ? (
+                                    <span className="fleet-dd-active-badge">
+                                      <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      <span>Activ</span>
+                                    </span>
+                                  ) : isOpenInBg ? (
+                                    <span
+                                      className="fleet-dd-open-dot"
+                                      title="Deschis în filă"
+                                      aria-label="Deschis în filă"
+                                    />
+                                  ) : null}
                                 </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-xs font-bold leading-tight">{item.name}</p>
-                                  {item.desc && (
-                                    <p className="text-[10px] text-sage-500 font-medium leading-tight mt-0.5 line-clamp-1">{item.desc}</p>
-                                  )}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
+                                {item.desc && (
+                                  <p className="fleet-dd-desc text-[10.5px] font-medium leading-snug mt-0.5 line-clamp-1">
+                                    {item.desc}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {/* SETĂRI SISTEM */}
           <button
             type="button"
+            aria-current={isSetariActive ? 'page' : undefined}
             onClick={() => openTab({ href: '/setari', title: 'Setări', iconName: 'Settings' })}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer whitespace-nowrap ${
-              activeTabId === '/setari'
-                ? 'bg-sapphire-50 dark:bg-slate-800 text-sapphire-900 dark:text-white font-black'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-morning-100 dark:hover:bg-slate-800'
-            }`}
+            className={`fleet-nav-btn ${isSetariActive ? 'fleet-nav-btn--active' : ''}`}
           >
-            <Settings className="w-3.5 h-3.5 text-sage-500" />
+            <Settings className="fleet-nav-icon w-3.5 h-3.5 shrink-0" />
             <span>Setări</span>
+            {isSetariOpenInBackground && (
+              <span
+                className="fleet-dd-open-dot ml-0.5"
+                title="Deschis în filă"
+                aria-label="Deschis în filă"
+              />
+            )}
           </button>
         </nav>
 
@@ -394,7 +466,7 @@ export default function TopNavigation() {
             {isSearchOpen && searchResults.length > 0 && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsSearchOpen(false)} />
-                <div className="absolute top-full right-0 mt-2 bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2 z-50 w-72 max-h-72 overflow-y-auto space-y-1 animate-scale-up">
+                <div className="fleet-dd-panel absolute top-full right-0 mt-2 p-2 z-50 w-72 max-h-72 overflow-y-auto space-y-1 animate-scale-up">
                   {searchResults.map((v) => (
                     <button
                       key={v.id}
@@ -407,15 +479,15 @@ export default function TopNavigation() {
                         });
                         setIsSearchOpen(false);
                       }}
-                      className="w-full flex items-center justify-between p-2 hover:bg-morning-100 dark:hover:bg-slate-800 rounded-xl transition text-xs text-left cursor-pointer"
+                      className="fleet-dd-item items-center justify-between text-xs"
                     >
                       <div className="flex items-center space-x-2 min-w-0">
-                        <div className="p-1.5 bg-sapphire-50 dark:bg-slate-800 text-sapphire-600 dark:text-cyan-400 rounded-lg shrink-0">
+                        <div className="fleet-dd-iconbox p-1.5 rounded-lg shrink-0">
                           <Truck className="w-3.5 h-3.5" />
                         </div>
                         <div className="min-w-0">
-                          <p className="font-extrabold text-sapphire-900 dark:text-white truncate">{v.numarIntern} ({v.numarInmatriculare})</p>
-                          <p className="text-[10px] text-sage-500 font-medium truncate">{v.marca} {v.model}</p>
+                          <p className="fleet-dd-title font-extrabold truncate">{v.numarIntern} ({v.numarInmatriculare})</p>
+                          <p className="fleet-dd-desc text-[10px] font-medium truncate">{v.marca} {v.model}</p>
                         </div>
                       </div>
                       <span className="text-[10px] font-mono font-bold text-sapphire-700 dark:text-cyan-300 bg-morning-200 dark:bg-slate-800 px-1.5 py-0.5 rounded shrink-0">
@@ -447,7 +519,7 @@ export default function TopNavigation() {
           <button
             type="button"
             onClick={toggleTheme}
-            className="p-1.5 rounded-xl text-sage-600 dark:text-slate-400 hover:text-sapphire-900 dark:hover:text-white hover:bg-morning-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            className="fleet-tab-action w-8 h-8"
             title="Comutator Temă (Luminos / Gris / Întunecat)"
           >
             {resolvedTheme === 'dark' ? (
@@ -464,7 +536,7 @@ export default function TopNavigation() {
             <button
               type="button"
               onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
-              className="relative p-1.5 rounded-xl text-sage-600 dark:text-slate-400 hover:text-sapphire-900 dark:hover:text-white hover:bg-morning-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className={`fleet-tab-action relative w-8 h-8 ${isNotificationsOpen ? 'fleet-tab-action--open' : ''}`}
               title="Alerte Active"
             >
               <Bell className="w-4 h-4" />
@@ -479,7 +551,7 @@ export default function TopNavigation() {
             {isNotificationsOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsNotificationsOpen(false)} />
-                <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 overflow-hidden divide-y divide-morning-200 dark:divide-slate-800 animate-scale-up">
+                <div className="fleet-dd-panel absolute right-0 top-full mt-2 w-80 sm:w-96 z-50 overflow-hidden divide-y divide-morning-200 dark:divide-slate-800 animate-scale-up">
                   <div className="p-3 bg-morning-50 dark:bg-slate-800/80 flex items-center justify-between">
                     <div className="flex items-center space-x-2">
                       <Bell className="w-4 h-4 text-sapphire-600 dark:text-cyan-400" />
@@ -489,18 +561,20 @@ export default function TopNavigation() {
                       </span>
                     </div>
                     <button
+                      type="button"
                       onClick={() => setIsNotificationsOpen(false)}
-                      className="text-sage-400 hover:text-sapphire-900 dark:hover:text-white text-xs"
+                      className="text-sage-400 hover:text-sapphire-900 dark:hover:text-white text-xs cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
                   {/* Filtre */}
-                  <div className="px-3 py-1.5 bg-white dark:bg-slate-900 flex items-center space-x-1 overflow-x-auto text-[10px] font-bold">
+                  <div className="px-3 py-1.5 flex items-center space-x-1 overflow-x-auto text-[10px] font-bold">
                     <button
+                      type="button"
                       onClick={() => setActiveCategoryFilter('TOATE')}
-                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap ${
+                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap cursor-pointer ${
                         activeCategoryFilter === 'TOATE'
                           ? 'bg-sapphire-600 text-white'
                           : 'text-slate-600 dark:text-slate-400 hover:bg-morning-100'
@@ -509,8 +583,9 @@ export default function TopNavigation() {
                       Toate ({alerteList.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setActiveCategoryFilter('STOC')}
-                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap ${
+                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap cursor-pointer ${
                         activeCategoryFilter === 'STOC'
                           ? 'bg-purple-600 text-white'
                           : 'text-purple-700 bg-purple-50 dark:bg-purple-950/40'
@@ -519,8 +594,9 @@ export default function TopNavigation() {
                       Stoc ({numStoc})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setActiveCategoryFilter('MENTENANTA')}
-                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap ${
+                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap cursor-pointer ${
                         activeCategoryFilter === 'MENTENANTA'
                           ? 'bg-sapphire-600 text-white'
                           : 'text-slate-600 dark:text-slate-400 hover:bg-morning-100'
@@ -529,8 +605,9 @@ export default function TopNavigation() {
                       Mentenanță ({numMent})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setActiveCategoryFilter('DOCUMENTE')}
-                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap ${
+                      className={`px-2 py-0.5 rounded-lg whitespace-nowrap cursor-pointer ${
                         activeCategoryFilter === 'DOCUMENTE'
                           ? 'bg-amber-600 text-white'
                           : 'text-amber-700 bg-amber-50 dark:bg-amber-950/40'
@@ -578,37 +655,37 @@ export default function TopNavigation() {
             <button
               type="button"
               onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-              className="flex items-center space-x-1.5 p-1 rounded-xl hover:bg-morning-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className={`fleet-tab-action flex items-center space-x-1.5 px-1.5 py-1 ${isUserMenuOpen ? 'fleet-tab-action--open' : ''}`}
             >
               <div className="w-7 h-7 rounded-lg bg-sapphire-600 text-white flex items-center justify-center font-bold text-xs shadow-xs">
                 {user?.nume ? user.nume[0] : 'U'}
               </div>
-              <ChevronDown className="w-3 h-3 text-sage-400" />
+              <ChevronDown className="w-3 h-3 opacity-75" />
             </button>
 
             {isUserMenuOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsUserMenuOpen(false)} />
-                <div className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-slate-900 border border-morning-200 dark:border-slate-800 rounded-2xl shadow-xl p-2 z-50 text-xs font-bold divide-y divide-morning-100 dark:divide-slate-800 animate-scale-up">
-                  <div className="p-2 space-y-0.5">
+                <div className="fleet-dd-panel absolute right-0 top-full mt-2 w-56 p-2 z-50 text-xs font-bold animate-scale-up">
+                  <div className="fleet-dd-header px-2.5 py-2 mb-1.5 space-y-0.5">
                     <p className="font-black text-sapphire-900 dark:text-white">{user?.nume}</p>
                     <p className="text-[10px] text-sage-500 font-mono">@{user?.username || 'utilizator'}</p>
-                    <span className="inline-block mt-1 text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-sapphire-100 text-sapphire-800">
+                    <span className="inline-block mt-1 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-sapphire-100 text-sapphire-800">
                       {user?.rol || 'OPERATOR'}
                     </span>
                   </div>
 
-                  <div className="p-1 space-y-1">
+                  <div className="space-y-1">
                     <button
                       type="button"
                       onClick={() => {
                         openTab({ href: '/setari?tab=utilizatori', title: 'Utilizatori & Audit', iconName: 'Users' });
                         setIsUserMenuOpen(false);
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-morning-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center space-x-2"
+                      className="fleet-dd-item items-center py-1.5 text-xs font-bold"
                     >
-                      <Users className="w-3.5 h-3.5 text-sapphire-600" />
-                      <span>Gestiune Utilizatori</span>
+                      <Users className="w-3.5 h-3.5 text-sapphire-600 dark:text-cyan-400 shrink-0" />
+                      <span className="fleet-dd-title">Gestiune Utilizatori</span>
                     </button>
 
                     <button
@@ -617,9 +694,9 @@ export default function TopNavigation() {
                         setIsUserMenuOpen(false);
                         logout();
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-50 text-rose-600 flex items-center space-x-2"
+                      className="fleet-dd-danger text-xs font-bold"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
                       <span>Deconectare (Logout)</span>
                     </button>
                   </div>
@@ -632,42 +709,111 @@ export default function TopNavigation() {
           <button
             type="button"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="lg:hidden p-1.5 rounded-xl text-sage-600 dark:text-slate-400 hover:bg-morning-100 dark:hover:bg-slate-800"
+            aria-expanded={isMobileMenuOpen}
+            className={`lg:hidden fleet-tab-action w-8 h-8 ${isMobileMenuOpen ? 'fleet-tab-action--open' : ''}`}
             title="Meniu Principal"
           >
-            <Menu className="w-5 h-5" />
+            {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
         </div>
       </div>
 
       {/* MOBILE DRAWER */}
       {isMobileMenuOpen && (
-        <div className="lg:hidden border-t border-morning-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 max-h-[80vh] overflow-y-auto space-y-3">
-          {navGroups.map((group) => (
-            <div key={group.name} className="space-y-1">
-              <span className="text-[10px] font-black uppercase text-sage-500 tracking-wider block px-2">
-                {group.name}
-              </span>
-              {group.items.map((item) => (
-                <button
-                  key={item.href}
-                  type="button"
-                  onClick={() => {
-                    openTab({
-                      href: item.href,
-                      title: item.href.startsWith('/combustibil') ? 'Combustibil' : item.name,
-                      iconName: item.href.startsWith('/combustibil') ? 'Fuel' : undefined,
-                    });
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className="w-full flex items-center space-x-2 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-morning-100 dark:hover:bg-slate-800"
-                >
-                  <item.icon className="w-3.5 h-3.5 text-sapphire-600" />
-                  <span>{item.name}</span>
-                </button>
-              ))}
-            </div>
-          ))}
+        <div className="fleet-mobile-drawer lg:hidden p-3 max-h-[80vh] overflow-y-auto space-y-3 shadow-xl">
+          {visibleNavGroups.map((group) => {
+            const hasActiveChild = group.items.some((it) => matchesNavHref(it.href, currentHref));
+            const GroupIcon = group.icon;
+
+            return (
+              <div key={group.name} className="space-y-1">
+                <div className="fleet-dd-header px-2 pb-1 mb-1 flex items-center justify-between">
+                  <span
+                    className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                      hasActiveChild ? 'text-sky-600 dark:text-cyan-400' : ''
+                    }`}
+                  >
+                    <GroupIcon className="w-3 h-3" />
+                    <span>{group.name}</span>
+                  </span>
+                  {hasActiveChild && (
+                    <span className="fleet-dd-active-badge">Activ</span>
+                  )}
+                </div>
+
+                {group.items.map((item) => {
+                  const ItemIcon = item.icon;
+                  const isItemActive = matchesNavHref(item.href, currentHref);
+                  const isOpenInBg = isOpenInBackgroundTab(item.href, tabs, activeTabId, currentHref);
+
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      aria-current={isItemActive ? 'page' : undefined}
+                      onClick={() => openMenuItem(item)}
+                      className={`fleet-dd-item items-center ${isItemActive ? 'fleet-dd-item--active' : ''}`}
+                    >
+                      <div className="fleet-dd-iconbox p-1.5 rounded-lg shrink-0">
+                        <ItemIcon className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                        <span className={`fleet-dd-title text-xs truncate ${isItemActive ? 'font-extrabold' : 'font-bold'}`}>
+                          {item.name}
+                        </span>
+                        {isItemActive ? (
+                          <span className="fleet-dd-active-badge">
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                            <span>Activ</span>
+                          </span>
+                        ) : isOpenInBg ? (
+                          <span
+                            className="fleet-dd-open-dot"
+                            title="Deschis în filă"
+                            aria-label="Deschis în filă"
+                          />
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+
+          {/* SETĂRI ÎN MENIUL MOBIL */}
+          <div className="pt-1 border-t border-morning-200 dark:border-slate-800">
+            <button
+              type="button"
+              aria-current={isSetariActive ? 'page' : undefined}
+              onClick={() => {
+                openTab({ href: '/setari', title: 'Setări', iconName: 'Settings' });
+                setIsMobileMenuOpen(false);
+              }}
+              className={`fleet-dd-item items-center ${isSetariActive ? 'fleet-dd-item--active' : ''}`}
+            >
+              <div className="fleet-dd-iconbox p-1.5 rounded-lg shrink-0">
+                <Settings className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                <span className={`fleet-dd-title text-xs truncate ${isSetariActive ? 'font-extrabold' : 'font-bold'}`}>
+                  Setări Sistem
+                </span>
+                {isSetariActive ? (
+                  <span className="fleet-dd-active-badge">
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                    <span>Activ</span>
+                  </span>
+                ) : isSetariOpenInBackground ? (
+                  <span
+                    className="fleet-dd-open-dot"
+                    title="Deschis în filă"
+                    aria-label="Deschis în filă"
+                  />
+                ) : null}
+              </div>
+            </button>
+          </div>
         </div>
       )}
     </header>
